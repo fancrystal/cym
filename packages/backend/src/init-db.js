@@ -12,7 +12,7 @@ try {
   const [[receiptColumn]] = await connection.query("SELECT COUNT(*) AS count FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'orders' AND COLUMN_NAME = 'received_at'")
   if (!receiptColumn.count) await connection.query('ALTER TABLE orders ADD COLUMN received_at TIMESTAMP NULL DEFAULT NULL AFTER notice_read')
   const [[typeColumn]] = await connection.query("SELECT COLUMN_TYPE AS column_type FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'coupon_transactions' AND COLUMN_NAME = 'type'")
-  if (!typeColumn.column_type.includes('withdrawal_refund')) await connection.query("ALTER TABLE coupon_transactions MODIFY COLUMN type ENUM('topup','purchase','reward','transfer_in','transfer_out','withdrawal','withdrawal_refund') NOT NULL")
+  if (!typeColumn.column_type.includes('reward_reversal')) await connection.query("ALTER TABLE coupon_transactions MODIFY COLUMN type ENUM('topup','purchase','reward','transfer_in','transfer_out','withdrawal','withdrawal_refund','order_cancel_refund','reward_reversal') NOT NULL")
   const [[last4Column]]=await connection.query("SELECT COUNT(*) AS count FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='withdrawals' AND COLUMN_NAME='account_last4'")
   if(!last4Column.count)await connection.query("ALTER TABLE withdrawals ADD COLUMN account_last4 CHAR(4) NOT NULL DEFAULT '' AFTER account_number")
   const [[alipayColumn]]=await connection.query("SELECT COUNT(*) AS count FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='alipay_account'")

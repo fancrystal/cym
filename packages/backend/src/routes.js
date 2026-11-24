@@ -6,6 +6,7 @@ import path from 'node:path'
 import { mkdir, writeFile, unlink } from 'node:fs/promises'
 import sharp from 'sharp'
 import { toCents, fromCents, validateTransfer } from './commerce/money.js'
+import { cancelOrder } from './commerce/cancel-order.js'
 import { resolveRewardRecipient } from './commerce/reward-recipient.js'
 import { withdrawalAmounts } from './commerce/withdrawal.js'
 import { encryptBankAccount, decryptBankAccount } from './commerce/bank-account.js'
@@ -135,7 +136,7 @@ export function routes(db, secret, uploadDir) {
     const [data] = await db.query('WITH RECURSIVE team AS (SELECT id, 1 depth FROM users WHERE parent_id = ? UNION ALL SELECT u.id, team.depth + 1 FROM users u JOIN team ON u.parent_id = team.id WHERE team.depth < 100) SELECT depth, COUNT(*) count FROM team GROUP BY depth ORDER BY depth', [req.identity.id])
     res.json({ data })
   }))
-  r.get('/team/earnings', user, wrap(async (req,res)=>{const [[row]]=await db.query("SELECT COALESCE(SUM(amount),0) total_reward FROM coupon_transactions WHERE user_id=? AND type='reward'",[req.identity.id]);res.json({data:row})}))
+  r.get('/team/earnings', user, wrap(async (req,res)=>{const [[row]]=await db.query("SELECT COALESCE(SUM(amount),0) total_reward FROM coupon_transactions WHERE user_id=? AND type IN ('reward','reward_reversal')",[req.identity.id]);res.json({data:row})}))
   r.get('/withdrawals', user, wrap(async (req,res)=>{res.set('Cache-Control','no-store');const [data]=await db.query("SELECT id,amount,fee,net,CONCAT('****',account_last4) account_number,status,reason,created_at,reviewed_at,paid_at,transfer_note,(proof_file IS NOT NULL AND status='paid') has_proof FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 200",[req.identity.id]);res.json({data})}))
   r.post('/withdrawals', user, wrap(async(req,res)=>{
     let amounts;try{amounts=withdrawalAmounts(req.body.amount)}catch(e){throw fail(e.message)}
@@ -181,7 +182,7 @@ export function routes(db, secret, uploadDir) {
   }))
   r.get('/transactions', user, wrap(async (req, res) => { const [data] = await db.query('SELECT * FROM coupon_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 200', [req.identity.id]); res.json({ data }) }))
   r.get('/orders', user, wrap(async (req, res) => { const [data] = await db.query('SELECT o.*, p.image AS product_image FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.user_id = ? ORDER BY o.id DESC', [req.identity.id]); res.json({ data }) }))
-  r.get('/orders/unread-count', user, wrap(async (req, res) => { const [[row]] = await db.query('SELECT COUNT(*) AS count FROM orders WHERE user_id=? AND pickup_code IS NOT NULL AND pickup_code <> ? AND notice_read=0', [req.identity.id, '']); res.json({ data: { count: Number(row.count) } }) }))
+  r.get('/orders/unread-count', user, wrap(async (req, res) => { const [[row]] = await db.query("SELECT COUNT(*) AS count FROM orders WHERE user_id=? AND (status='cancelled' OR (pickup_code IS NOT NULL AND pickup_code <> ?)) AND notice_read=0", [req.identity.id, '']); res.json({ data: { count: Number(row.count) } }) }))
   r.put('/orders/:id/read', user, wrap(async (req, res) => { await db.query('UPDATE orders SET notice_read = 1 WHERE id = ? AND user_id = ?', [req.params.id, req.identity.id]); res.json({ ok: true }) }))
   r.put('/orders/:id/confirm', user, wrap(async (req, res) => {
     const [result] = await db.query("UPDATE orders SET received_at = COALESCE(received_at, CURRENT_TIMESTAMP), notice_read = 1 WHERE id = ? AND user_id = ? AND status <> 'cancelled' AND pickup_code IS NOT NULL AND pickup_code <> ''", [req.params.id, req.identity.id])
@@ -271,6 +272,7 @@ export function routes(db, secret, uploadDir) {
     await db.query('UPDATE products SET name=?,category=?,description=?,image=?,cost=?,reward=?,stock=?,active=?,options=?,detail_images=? WHERE id=?', [b.name,productCategory(b.category),b.description || '',b.image || '',cost,reward,stock,b.active ? 1 : 0,JSON.stringify(options),JSON.stringify(images),req.params.id]); res.json({ ok: true })
   }))
   r.get('/admin/orders', admin, wrap(async (req, res) => { const q = String(req.query.q || '').trim().slice(0, 100); const pattern = `%${q}%`; const [data] = await db.query('SELECT o.*, u.username, u.phone, recipient.username recipient_name FROM orders o JOIN users u ON u.id=o.user_id JOIN users recipient ON recipient.id=o.recipient_id WHERE (? = ? OR o.order_no LIKE ? OR o.product_name LIKE ? OR u.username LIKE ? OR u.phone LIKE ?) ORDER BY o.id DESC LIMIT 500', [q,'',pattern,pattern,pattern,pattern]); res.json({ data }) }))
+  r.post('/admin/orders/:id/cancel', admin, wrap(async (req, res) => { const id=Number(req.params.id); if(!Number.isSafeInteger(id)||id<1) throw fail('订单编号无效'); await transaction(c => cancelOrder(c,id)); res.json({ok:true}) }))
   r.put('/admin/orders/:id/notice', admin, wrap(async (req, res) => { const code = String(req.body.pickup_code || '').trim(); if (!code || code.length > 100 || String(req.body.message || '').length > 500) throw fail('提货码或留言无效'); await db.query('UPDATE orders SET pickup_code=?, pickup_message=?, notice_read=0 WHERE id=? AND status <> ?', [code,req.body.message || '',req.params.id,'cancelled']); res.json({ ok: true }) }))
   r.get('/admin/overview', admin, wrap(async (_req, res) => { const [[data]] = await db.query("SELECT COUNT(*) order_count, COALESCE(SUM(cost),0) total_cost, COALESCE(SUM(reward),0) total_reward FROM orders WHERE status='completed'"); const [[users]] = await db.query('SELECT COUNT(*) AS user_count FROM users'); const [trend] = await db.query("SELECT DATE_FORMAT(created_at, '%Y-%m-%d') day, COUNT(*) order_count, COALESCE(SUM(cost),0) total_cost FROM orders WHERE status='completed' AND created_at >= CURRENT_DATE - INTERVAL 29 DAY GROUP BY day ORDER BY day DESC"); const [products] = await db.query("SELECT p.id product_id, p.name product_name, COUNT(*) order_count, COALESCE(SUM(o.cost),0) total_cost FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='completed' GROUP BY p.id,p.name ORDER BY order_count DESC, p.id DESC LIMIT 10"); res.json({ data: { ...data, user_count: users.user_count, trend, products } }) }))
   return r

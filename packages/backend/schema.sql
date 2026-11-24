@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE TABLE IF NOT EXISTS coupon_transactions (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   user_id BIGINT UNSIGNED NOT NULL,
-  type ENUM('topup','purchase','reward','transfer_in','transfer_out','withdrawal','withdrawal_refund') NOT NULL,
+  type ENUM('topup','purchase','reward','transfer_in','transfer_out','withdrawal','withdrawal_refund','order_cancel_refund','reward_reversal') NOT NULL,
   amount DECIMAL(12,2) NOT NULL,
   description VARCHAR(255) NOT NULL,
   order_id BIGINT UNSIGNED NULL,
