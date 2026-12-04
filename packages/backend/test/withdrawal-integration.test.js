@@ -21,6 +21,18 @@ test('提现幂等扣款、并发余额保护和审核驳回退款', {skip:proce
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));await db.query('DELETE FROM coupon_transactions WHERE user_id=?',[userId]);await db.query('DELETE FROM withdrawals WHERE user_id=?',[userId]);await db.query('DELETE FROM users WHERE id=?',[userId]);await db.end();await rm(uploadDir,{recursive:true,force:true})})
   const user=jwt.sign({id:userId,role:'user'},process.env.JWT_SECRET), adminToken=jwt.sign({id:admin.id,role:'admin'},process.env.JWT_SECRET), base=`http://127.0.0.1:${server.address().port}/api`
   const request=(path,token,method,body)=>fetch(base+path,{method,headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(body)})
+  const directId=crypto.randomUUID(),directBody={amount:'12.34',request_id:directId}
+  const direct=(auth,body=directBody)=>request(`/admin/users/${userId}/withdrawals/paid`,auth,'POST',body)
+  assert.equal((await direct(user)).status,403)
+  assert.equal((await direct(adminToken,{...directBody,amount:'0'})).status,400)
+  assert.equal((await direct(adminToken,{...directBody,amount:'201'})).status,400)
+  const [directA,directB]=await Promise.all([direct(adminToken),direct(adminToken)]);assert.equal(directA.status,200);assert.equal(directB.status,200)
+  const directRecord=(await directA.json()).data;assert.equal(directRecord.id,(await directB.json()).data.id)
+  assert.equal((await direct(adminToken,{...directBody,amount:'13'})).status,409)
+  const [[directRow]]=await db.query('SELECT status,amount,fee,net,paid_by,proof_file FROM withdrawals WHERE id=?',[directRecord.id]);assert.equal(directRow.status,'paid');assert.equal(directRow.amount,'12.34');assert.equal(directRow.fee,'0.00');assert.equal(directRow.net,'12.34');assert.equal(directRow.paid_by,admin.id);assert.equal(directRow.proof_file,null)
+  const list=await (await fetch(base+'/withdrawals',{headers:{authorization:`Bearer ${user}`}})).json();assert.equal(list.data[0].admin_direct,1)
+  const [[directBalance]]=await db.query('SELECT balance FROM users WHERE id=?',[userId]);assert.equal(directBalance.balance,'187.66')
+  await db.query('UPDATE users SET balance=200 WHERE id=?',[userId])
   const payload={amount:'100',account_name:'测试用户',alipay_account:'test@example.com',password:'testpass',request_id:crypto.randomUUID()}
   assert.equal((await request('/withdrawals',user,'POST',{...payload,amount:'55'})).status,400)
   assert.equal((await request('/withdrawals',user,'POST',{...payload,password:'wrong'})).status,400)
@@ -42,7 +54,7 @@ test('提现幂等扣款、并发余额保护和审核驳回退款', {skip:proce
   assert.equal((await request(`/admin/withdrawals/${id}/paid`,adminToken,'POST',{})).status,409)
   assert.equal((await request(`/admin/withdrawals/${id}/approve`,adminToken,'POST',{})).status,200)
   assert.equal((await request(`/admin/withdrawals/${id}/reject`,adminToken,'POST',{reason:'测试'})).status,409)
-  assert.equal((await request(`/admin/withdrawals/${id}/paid`,adminToken,'POST',{transfer_note:'流水号 TEST'})).status,400)
+  assert.equal((await request(`/admin/withdrawals/${id}/paid`,adminToken,'POST',{})).status,400)
   const image=await sharp({create:{width:3,height:3,channels:3,background:'#fff'}}).png().toBuffer()
   const upload=await fetch(base+`/admin/withdrawals/${id}/proof`,{method:'POST',headers:{authorization:`Bearer ${adminToken}`,'content-type':'image/png'},body:image});assert.equal(upload.status,200)
   assert.equal((await fetch(base+`/withdrawals/${id}/proof`,{headers:{authorization:`Bearer ${user}`}})).status,404)
@@ -55,4 +67,8 @@ test('提现幂等扣款、并发余额保护和审核驳回退款', {skip:proce
   const record=await (await fetch(base+'/withdrawals',{headers:{authorization:`Bearer ${user}`}})).json();assert.equal(record.data.find(w=>w.id===id).transfer_note,'流水号 TEST')
   assert.equal((await request(`/admin/withdrawals/${id}/reject`,adminToken,'POST',{reason:'测试'})).status,409)
   const [[final]]=await db.query('SELECT balance FROM users WHERE id=?',[userId]);assert.equal(final.balance,'150.00')
+  const third=await request('/withdrawals',user,'POST',{...payload,alipay_account:'',amount:'50',request_id:crypto.randomUUID()});assert.equal(third.status,200);const thirdId=(await third.json()).data.id
+  assert.equal((await request(`/admin/withdrawals/${thirdId}/approve`,adminToken,'POST',{})).status,200)
+  assert.equal((await request(`/admin/withdrawals/${thirdId}/paid`,adminToken,'POST',{transfer_note:'无需截图'})).status,200)
+  const [[withoutProof]]=await db.query('SELECT status,proof_file FROM withdrawals WHERE id=?',[thirdId]);assert.equal(withoutProof.status,'paid');assert.equal(withoutProof.proof_file,null)
 })

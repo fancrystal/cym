@@ -22,3 +22,10 @@ test('按分类筛选商品且全部展示所有商品', () => {
   assert.deepEqual(filterProducts(items, '未分类'), [items[2]])
   assert.deepEqual(filterProducts(items, ''), items)
 })
+
+test('商品名称模糊搜索与分类共同生效', () => {
+  const items=[{name:'鲜活大虾',category:'水产'},{name:'虾片',category:'食品'},{name:'Fresh Fish',category:'水产'}]
+  assert.deepEqual(filterProducts(items,'水产','虾'),[items[0]])
+  assert.deepEqual(filterProducts(items,'',' FRESH '),[items[2]])
+  assert.deepEqual(filterProducts(items,'水产',''),[items[0],items[2]])
+})

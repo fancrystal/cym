@@ -8,6 +8,7 @@ export function categoryOptions(products) {
   return [...new Set([...DEFAULT_CATEGORIES, ...products.map(product => categoryName(product.category))])]
 }
 
-export function filterProducts(products, category) {
-  return category ? products.filter(product => categoryName(product.category) === category) : products
+export function filterProducts(products, category, query = '') {
+  const keyword = query.trim().toLocaleLowerCase()
+  return products.filter(product => (!category || categoryName(product.category) === category) && (!keyword || String(product.name || '').toLocaleLowerCase().includes(keyword)))
 }

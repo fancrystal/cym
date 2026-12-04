@@ -1,4 +1,4 @@
-﻿import express from 'express'
+import express from 'express'
 import bcrypt from 'bcryptjs'
 import crypto from 'node:crypto'
 import jwt from 'jsonwebtoken'
@@ -137,7 +137,7 @@ export function routes(db, secret, uploadDir) {
     res.json({ data })
   }))
   r.get('/team/earnings', user, wrap(async (req,res)=>{const [[row]]=await db.query("SELECT COALESCE(SUM(amount),0) total_reward FROM coupon_transactions WHERE user_id=? AND type IN ('reward','reward_reversal')",[req.identity.id]);res.json({data:row})}))
-  r.get('/withdrawals', user, wrap(async (req,res)=>{res.set('Cache-Control','no-store');const [data]=await db.query("SELECT id,amount,fee,net,CONCAT('****',account_last4) account_number,status,reason,created_at,reviewed_at,paid_at,transfer_note,(proof_file IS NOT NULL AND status='paid') has_proof FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 200",[req.identity.id]);res.json({data})}))
+  r.get('/withdrawals', user, wrap(async (req,res)=>{res.set('Cache-Control','no-store');const [data]=await db.query("SELECT id,amount,fee,net,CONCAT('****',account_last4) account_number,status,reason,created_at,reviewed_at,paid_at,transfer_note,(bank_name='管理员代提现') admin_direct,(proof_file IS NOT NULL AND status='paid') has_proof FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 200",[req.identity.id]);res.json({data})}))
   r.post('/withdrawals', user, wrap(async(req,res)=>{
     let amounts;try{amounts=withdrawalAmounts(req.body.amount)}catch(e){throw fail(e.message)}
     const rid=requestId(req.body.request_id)
@@ -158,7 +158,7 @@ export function routes(db, secret, uploadDir) {
       return {id:insert.insertId}
     });res.json({data})
   }))
-  r.get('/admin/withdrawals',admin,wrap(async(_req,res)=>{res.set('Cache-Control','no-store');const [data]=await db.query("SELECT w.id,w.user_id,w.amount,w.fee,w.net,CONCAT('****',w.account_last4) account_number,w.status,w.reason,w.created_at,(w.proof_file IS NOT NULL) has_proof,w.transfer_note,u.username,u.phone FROM withdrawals w JOIN users u ON u.id=w.user_id ORDER BY (w.status IN ('pending','approved')) DESC,w.id DESC");res.json({data})}))
+  r.get('/admin/withdrawals',admin,wrap(async(_req,res)=>{res.set('Cache-Control','no-store');const [data]=await db.query("SELECT w.id,w.user_id,w.amount,w.fee,w.net,CONCAT('****',w.account_last4) account_number,w.status,w.reason,w.created_at,(w.bank_name='管理员代提现') admin_direct,(w.proof_file IS NOT NULL) has_proof,w.transfer_note,u.username,u.phone FROM withdrawals w JOIN users u ON u.id=w.user_id ORDER BY (w.status IN ('pending','approved')) DESC,w.id DESC");res.json({data})}))
   r.get('/admin/withdrawals/:id',admin,wrap(async(req,res)=>{res.set('Cache-Control','no-store');const [[data]]=await db.query('SELECT id,account_name,account_number FROM withdrawals WHERE id=?',[req.params.id]);if(!data)throw fail('提现申请不存在',404);data.account_number=decryptBankAccount(data.account_number,process.env.WITHDRAWAL_ENCRYPTION_KEY);res.json({data})}))
   r.get('/withdrawals/:id/proof',userOrAdmin,wrap(async(req,res)=>{const [[row]]=await db.query('SELECT user_id,proof_file,status FROM withdrawals WHERE id=?',[req.params.id]);if(!row || (req.identity.role==='user' && (row.status!=='paid' || Number(row.user_id)!==Number(req.identity.id))) || (req.identity.role==='admin' && !['approved','paid'].includes(row.status)) || !/^[a-f0-9]{40}\.(jpg|png|webp)$/.test(row.proof_file||''))throw fail('转账截图不存在',404);res.set('Cache-Control','no-store');res.set('X-Content-Type-Options','nosniff');res.sendFile(path.resolve(uploadDir,'.withdrawal-proofs',row.proof_file))}))
   r.post('/admin/withdrawals/:id/proof',admin,express.raw({type:['image/jpeg','image/png','image/webp'],limit:'5mb'}),wrap(async(req,res)=>{
@@ -176,7 +176,7 @@ export function routes(db, secret, uploadDir) {
     await transaction(async c=>{
       const [[item]]=await c.query('SELECT id,user_id,amount,status,proof_file FROM withdrawals WHERE id=? FOR UPDATE',[req.params.id]);if(!item)throw fail('提现申请不存在',404)
       if(action==='approve'){if(item.status!=='pending')throw fail('当前状态不可审核',409);await c.query("UPDATE withdrawals SET status='approved',reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?",[req.identity.id,item.id])}
-      if(action==='paid'){if(item.status!=='approved')throw fail('请先审核通过，且不可重复确认转账',409);const note=String(req.body.transfer_note||'').trim();if(!item.proof_file||!note||note.length>500)throw fail('请上传转账截图并填写转账记录');await c.query("UPDATE withdrawals SET status='paid',paid_by=?,paid_at=CURRENT_TIMESTAMP,transfer_note=? WHERE id=?",[req.identity.id,note,item.id])}
+      if(action==='paid'){if(item.status!=='approved')throw fail('请先审核通过，且不可重复确认转账',409);const note=String(req.body.transfer_note||'').trim();if(!note||note.length>500)throw fail('请填写转账记录');await c.query("UPDATE withdrawals SET status='paid',paid_by=?,paid_at=CURRENT_TIMESTAMP,transfer_note=? WHERE id=?",[req.identity.id,note,item.id])}
       if(action==='reject'){if(item.status!=='pending')throw fail('仅待审核申请可驳回退券，已审核申请请线下核对',409);await c.query('SELECT id FROM users WHERE id=? FOR UPDATE',[item.user_id]);await c.query('UPDATE users SET balance=balance+? WHERE id=?',[item.amount,item.user_id]);await c.query("INSERT INTO coupon_transactions (user_id,type,amount,description) VALUES (?,'withdrawal_refund',?,?)",[item.user_id,item.amount,`提现驳回退回 #${item.id}`]);await c.query("UPDATE withdrawals SET status='rejected',reason=?,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?",[reason,req.identity.id,item.id])}
     });res.json({ok:true})
   }))
@@ -252,7 +252,14 @@ export function routes(db, secret, uploadDir) {
     res.json({data})
   }))
   r.get('/admin/users/:id/transactions', admin, wrap(async (req, res) => { const [data] = await db.query('SELECT id,type,amount,description,order_id,created_at FROM coupon_transactions WHERE user_id=? ORDER BY id DESC LIMIT 500', [req.params.id]); res.json({ data }) }))
+  r.post('/admin/users/:id/withdrawals/paid',admin,wrap(async(req,res)=>{
+    const userId=Number(req.params.id);if(!Number.isSafeInteger(userId)||userId<1)throw fail('用户编号无效')
+    let cents;try{cents=toCents(req.body.amount)}catch{throw fail('产品券数量无效')};if(cents<1||cents>999999999999)throw fail('产品券数量须大于零且不超过账户限额')
+    const amount=fromCents(cents),rid=requestId(req.body.request_id),fp=fingerprint(['admin-direct',userId,amount])
+    const data=await transaction(async c=>{const [[account]]=await c.query('SELECT id,balance,status FROM users WHERE id=? FOR UPDATE',[userId]);if(!account||account.status!=='active')throw fail('用户不存在或已停用',404);const [[old]]=await c.query('SELECT id,request_fingerprint FROM withdrawals WHERE user_id=? AND request_id=? FOR UPDATE',[userId,rid]);if(old)return {id:sameRequest(old,fp).id};if(toCents(account.balance)<cents)throw fail('产品券余额不足');await c.query('UPDATE users SET balance=balance-? WHERE id=?',[amount,userId]);const [insert]=await c.query("INSERT INTO withdrawals (user_id,request_id,request_fingerprint,amount,fee,net,account_name,bank_name,account_number,account_last4,status,reviewed_by,reviewed_at,paid_by,paid_at) VALUES (?,?,?,?,0,?,'','管理员代提现','','','paid',?,CURRENT_TIMESTAMP,?,CURRENT_TIMESTAMP)",[userId,rid,fp,amount,amount,req.identity.id,req.identity.id]);await c.query("INSERT INTO coupon_transactions (user_id,type,amount,description) VALUES (?,'withdrawal',-?,?)",[userId,amount,`管理员代提现 #${insert.insertId}`]);return {id:insert.insertId}});res.json({data})
+  }))
   r.put('/admin/users/:id/password', admin, wrap(async (req,res) => { const password=req.body.password; if(typeof password!=='string'||password.length<6||password.length>64)throw fail('密码长度为 6 至 64 位'); const [result]=await db.query('UPDATE users SET password_hash=? WHERE id=?',[await bcrypt.hash(password,10),req.params.id]); if(!result.affectedRows)throw fail('用户不存在',404); res.json({ok:true}) }))
+  r.put('/admin/users/:id/profile',admin,wrap(async(req,res)=>{const {phone,username,password}=req.body;if(!phoneValid(phone))throw fail('请输入有效手机号');if(typeof username!=='string'||!/^[\w\u4e00-\u9fa5]{1,20}$/.test(username))throw fail('用户名需为 1 至 20 位中文、字母、数字或下划线');if(password!==undefined&&(typeof password!=='string'||password.length<6||password.length>64))throw fail('密码长度为 6 至 64 位');const hash=password!==undefined?await bcrypt.hash(password,10):null;await transaction(async c=>{const [[user]]=await c.query('SELECT id FROM users WHERE id=? FOR UPDATE',[req.params.id]);if(!user)throw fail('用户不存在',404);if(hash)await c.query('UPDATE users SET phone=?,username=?,password_hash=? WHERE id=?',[phone,username,hash,user.id]);else await c.query('UPDATE users SET phone=?,username=? WHERE id=?',[phone,username,user.id])});res.json({ok:true})}))
   r.put('/admin/users/:id/purchase-count', admin, wrap(async (req,res) => { const value=req.body.purchase_count; if(typeof value!=='number'||!Number.isInteger(value)||value<0||value>4294967294)throw fail('复购次数须为 0 至 4294967294 的整数'); const [[user]]=await db.query('SELECT id FROM users WHERE id=?',[req.params.id]);if(!user)throw fail('用户不存在',404);await db.query('UPDATE users SET purchase_count=? WHERE id=?',[value,req.params.id]);res.json({ok:true}) }))
   r.put('/admin/users/:id/status', admin, wrap(async (req, res) => { if (!['active','disabled'].includes(req.body.status)) throw fail('状态无效'); const [result] = await db.query('UPDATE users SET status=? WHERE id=? AND is_root=0', [req.body.status,req.params.id]); if (!result.affectedRows) throw fail('用户不存在或为根账户'); res.json({ ok: true }) }))
   r.post('/admin/users/:id/topup', admin, wrap(async (req, res) => {

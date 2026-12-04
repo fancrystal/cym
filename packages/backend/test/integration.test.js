@@ -150,6 +150,15 @@ test('后台创建独立普通用户或指定上级，并原子记录初始产�
   const [[ledger]]=await db.query("SELECT amount FROM coupon_transactions WHERE user_id=? AND type='topup'",[ids[1]]); assert.equal(ledger.amount,'25.50')
   const base=`http://127.0.0.1:${server.address().port}/api`, userToken=jwt.sign({id:ids[1],role:'user'},process.env.JWT_SECRET)
   const put=(path,auth,body)=>fetch(base+path,{method:'PUT',headers:{'content-type':'application/json',authorization:`Bearer ${auth}`},body:JSON.stringify(body)})
+  const profilePath=`/admin/users/${ids[1]}/profile`, newPhone=`16${suffix}9`
+  assert.equal((await put(profilePath,userToken,{phone:newPhone,username:'修改用户'})).status,403)
+  assert.equal((await put(profilePath,token,{phone:phones[0],username:'修改用户'})).status,409)
+  assert.equal((await put(profilePath,token,{phone:'123',username:'修改用户'})).status,400)
+  assert.equal((await put(profilePath,token,{phone:newPhone,username:'修改用户',password:'x'})).status,400)
+  assert.equal((await put(profilePath,token,{phone:newPhone,username:'修改用户'})).status,200)
+  let [[profile]]=await db.query('SELECT phone,username,password_hash FROM users WHERE id=?',[ids[1]]);assert.equal(profile.phone,newPhone);assert.equal(profile.username,'修改用户');assert.ok(await bcrypt.compare('testpass',profile.password_hash))
+  assert.equal((await put(profilePath,token,{phone:newPhone,username:'修改用户',password:'newpass'})).status,200)
+  ;[[profile]]=await db.query('SELECT password_hash FROM users WHERE id=?',[ids[1]]);assert.ok(await bcrypt.compare('newpass',profile.password_hash))
   const countPath=`/admin/users/${ids[1]}/purchase-count`
   assert.equal((await put(countPath,userToken,{purchase_count:5})).status,403)
   for(const value of [-1,1.5,'',4294967296]) assert.equal((await put(countPath,token,{purchase_count:value})).status,400)
@@ -163,6 +172,6 @@ test('后台创建独立普通用户或指定上级，并原子记录初始产�
   const [[updated]]=await db.query('SELECT password_hash FROM users WHERE id=?',[ids[1]]);assert.ok(await bcrypt.compare('newpass',updated.password_hash))
   assert.equal((await put('/account',userToken,{username:'新名字'})).status,200)
   const [[renamed]]=await db.query('SELECT username FROM users WHERE id=?',[ids[1]]);assert.equal(renamed.username,'新名字')
-  assert.equal((await create({phone:phones[1],username:`again_${suffix}`,password:'testpass',balance:'99'})).status,409)
+  assert.equal((await create({phone:newPhone,username:`again_${suffix}`,password:'testpass',balance:'99'})).status,409)
   assert.equal((await create({phone:`17${suffix}3`,username:`bad_${suffix}`,password:'testpass',parent_phone:'18801620766',balance:'1'})).status,400)
 })
