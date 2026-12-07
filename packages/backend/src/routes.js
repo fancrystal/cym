@@ -9,6 +9,7 @@ import { toCents, fromCents, validateTransfer } from './commerce/money.js'
 import { cancelOrder } from './commerce/cancel-order.js'
 import { resolveRewardRecipient } from './commerce/reward-recipient.js'
 import { withdrawalAmounts } from './commerce/withdrawal.js'
+import { planPurchase } from './commerce/commission-balance.js'
 import { encryptBankAccount, decryptBankAccount } from './commerce/bank-account.js'
 
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next)
@@ -171,16 +172,17 @@ export function routes(db, secret, uploadDir) {
     res.json({ok:true})
   }))
   r.post('/admin/withdrawals/:id/:action',admin,wrap(async(req,res)=>{
-    const action=req.params.action;if(!['approve','reject','paid'].includes(action))throw fail('操作无效')
+    const action=req.params.action;if(!['approve','reject','paid','confirm'].includes(action))throw fail('操作无效')
     const reason=String(req.body.reason||'').trim();if(action==='reject' && (!reason||reason.length>500))throw fail('请填写驳回原因')
     await transaction(async c=>{
       const [[item]]=await c.query('SELECT id,user_id,amount,status,proof_file FROM withdrawals WHERE id=? FOR UPDATE',[req.params.id]);if(!item)throw fail('提现申请不存在',404)
+      if(action==='confirm'){if(!['pending','approved'].includes(item.status))throw fail('当前状态不可确认',409);await c.query("UPDATE withdrawals SET status='paid',reviewed_by=COALESCE(reviewed_by,?),reviewed_at=COALESCE(reviewed_at,CURRENT_TIMESTAMP),paid_by=?,paid_at=CURRENT_TIMESTAMP WHERE id=?",[req.identity.id,req.identity.id,item.id])}
       if(action==='approve'){if(item.status!=='pending')throw fail('当前状态不可审核',409);await c.query("UPDATE withdrawals SET status='approved',reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?",[req.identity.id,item.id])}
       if(action==='paid'){if(item.status!=='approved')throw fail('请先审核通过，且不可重复确认转账',409);const note=String(req.body.transfer_note||'').trim();if(!note||note.length>500)throw fail('请填写转账记录');await c.query("UPDATE withdrawals SET status='paid',paid_by=?,paid_at=CURRENT_TIMESTAMP,transfer_note=? WHERE id=?",[req.identity.id,note,item.id])}
       if(action==='reject'){if(item.status!=='pending')throw fail('仅待审核申请可驳回退券，已审核申请请线下核对',409);await c.query('SELECT id FROM users WHERE id=? FOR UPDATE',[item.user_id]);await c.query('UPDATE users SET balance=balance+? WHERE id=?',[item.amount,item.user_id]);await c.query("INSERT INTO coupon_transactions (user_id,type,amount,description) VALUES (?,'withdrawal_refund',?,?)",[item.user_id,item.amount,`提现驳回退回 #${item.id}`]);await c.query("UPDATE withdrawals SET status='rejected',reason=?,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=?",[reason,req.identity.id,item.id])}
     });res.json({ok:true})
   }))
-  r.get('/transactions', user, wrap(async (req, res) => { const [data] = await db.query('SELECT * FROM coupon_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 200', [req.identity.id]); res.json({ data }) }))
+  r.get('/transactions', user, wrap(async (req, res) => { const [data] = await db.query('SELECT t.*, o.commission_used, o.cost AS order_cost FROM coupon_transactions t LEFT JOIN orders o ON o.id=t.order_id WHERE t.user_id = ? ORDER BY t.id DESC LIMIT 200', [req.identity.id]); res.json({ data }) }))
   r.get('/orders', user, wrap(async (req, res) => { const [data] = await db.query('SELECT o.*, p.image AS product_image FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.user_id = ? ORDER BY o.id DESC', [req.identity.id]); res.json({ data }) }))
   r.get('/orders/unread-count', user, wrap(async (req, res) => { const [[row]] = await db.query("SELECT COUNT(*) AS count FROM orders WHERE user_id=? AND (status='cancelled' OR (pickup_code IS NOT NULL AND pickup_code <> ?)) AND notice_read=0", [req.identity.id, '']); res.json({ data: { count: Number(row.count) } }) }))
   r.put('/orders/:id/read', user, wrap(async (req, res) => { await db.query('UPDATE orders SET notice_read = 1 WHERE id = ? AND user_id = ?', [req.params.id, req.identity.id]); res.json({ ok: true }) }))
@@ -218,7 +220,8 @@ export function routes(db, secret, uploadDir) {
       if (!buyer || buyer.status !== 'active') throw fail('账户不可购买')
       const [[product]] = await c.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [productId])
       if (!product || !product.active || product.stock < 1) throw fail('商品不可购买或库存不足')
-      if (toCents(buyer.balance) < toCents(product.cost)) throw fail('产品券余额不足')
+      const [[spentRow]]=await c.query("SELECT COALESCE(SUM(cost-COALESCE(commission_used,0)),0) spent FROM orders WHERE user_id=? AND status <> 'cancelled'",[buyer.id])
+      let allocation;try{allocation=planPurchase({product:toCents(buyer.balance),commission:toCents(buyer.commission_balance),spent:toCents(spentRow.spent),cost:toCents(product.cost)})}catch(e){throw fail(e.message)}
       const [[address]] = await c.query('SELECT contact_name,contact_phone,province,city,district,detail FROM addresses WHERE id = ? AND user_id = ?', [addressId, buyer.id]); if (!address) throw fail('请选择有效收货地址')
       const options = typeof product.options === 'string' ? JSON.parse(product.options) : (product.options || [])
       const option = options.find(x => x.id === req.body.variant); if (options.length && !option) throw fail('请选择商品款式')
@@ -226,9 +229,9 @@ export function routes(db, secret, uploadDir) {
       const countsPurchase = toCents(product.reward) > 0
       const sequence = countsPurchase ? buyer.purchase_count + 1 : 0
       const recipient = countsPurchase ? await resolveRewardRecipient({ buyerId: buyer.id, sequence, rootUserId: root.id, getParentId: async id => { const [[row]] = await c.query('SELECT parent_id FROM users WHERE id = ?', [id]); return row?.parent_id }, getPurchaseCount: async id => { const [[row]] = await c.query('SELECT purchase_count FROM users WHERE id = ? FOR UPDATE', [id]); return row?.purchase_count || 0 } }) : { recipientId: root.id, destination: 'root' }
-      await c.query('UPDATE users SET balance = balance - ?, purchase_count = purchase_count + ? WHERE id = ?', [product.cost, countsPurchase ? 1 : 0, buyer.id]); await c.query('UPDATE users SET balance = balance + ? WHERE id = ?', [product.reward, recipient.recipientId]); await c.query('UPDATE products SET stock = stock - 1 WHERE id = ?', [product.id])
+      await c.query('UPDATE users SET balance = balance - ?, commission_balance = commission_balance - ?, purchase_count = purchase_count + ? WHERE id = ?', [fromCents(allocation.productUsed),fromCents(allocation.commissionUsed),countsPurchase ? 1 : 0,buyer.id]); await c.query('UPDATE users SET commission_balance = commission_balance + ? WHERE id = ?', [product.reward, recipient.recipientId]); await c.query('UPDATE products SET stock = stock - 1 WHERE id = ?', [product.id])
       const orderNo = `TR${Date.now()}${crypto.randomBytes(5).toString('hex').toUpperCase()}`
-      const [order] = await c.query('INSERT INTO orders (order_no,user_id,product_id,request_id,request_fingerprint,product_name,variant,address,cost,reward,purchase_sequence,recipient_id,reward_destination) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', [orderNo, buyer.id, product.id, rid, fp, product.name, option?.label || null, JSON.stringify(address), product.cost, product.reward, sequence, recipient.recipientId, recipient.destination])
+      const [order] = await c.query('INSERT INTO orders (order_no,user_id,product_id,request_id,request_fingerprint,product_name,variant,address,cost,reward,purchase_sequence,recipient_id,reward_destination,commission_used) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [orderNo, buyer.id, product.id, rid, fp, product.name, option?.label || null, JSON.stringify(address), product.cost, product.reward, sequence, recipient.recipientId, recipient.destination,fromCents(allocation.commissionUsed)])
       await c.query("INSERT INTO coupon_transactions (user_id,type,amount,description,order_id) VALUES (?, 'purchase', -?, ?, ?), (?, 'reward', ?, ?, ?)", [buyer.id, product.cost, `购买 ${product.name}`, order.insertId, recipient.recipientId, product.reward, `商圈收益 ${product.name}`, order.insertId])
       return { id: order.insertId, order_no: orderNo }
     }); res.json({ data })
@@ -266,12 +269,13 @@ export function routes(db, secret, uploadDir) {
     const amount = fromCents(toCents(req.body.amount)), rid = requestId(req.body.request_id), fp = fingerprint([String(req.params.id), amount]); if (toCents(amount) < 1) throw fail('充值金额必须大于零')
     await transaction(async c => { const [[userRow]] = await c.query('SELECT id FROM users WHERE id=? FOR UPDATE', [req.params.id]); if (!userRow) throw fail('用户不存在', 404); const [[old]] = await c.query('SELECT id,request_fingerprint FROM topups WHERE admin_id=? AND request_id=? FOR UPDATE', [req.identity.id,rid]); if (old) return sameRequest(old,fp); await c.query('UPDATE users SET balance = balance + ? WHERE id = ?', [amount, req.params.id]); await c.query('INSERT INTO topups (admin_id,user_id,request_id,request_fingerprint,amount) VALUES (?,?,?,?,?)', [req.identity.id,req.params.id,rid,fp,amount]); await c.query("INSERT INTO coupon_transactions (user_id,type,amount,description) VALUES (?, 'topup', ?, ?)", [req.params.id, amount, `管理员 ${req.identity.id} 充值`]) }); res.json({ ok: true })
   }))
-  r.get('/admin/products', admin, wrap(async (_req, res) => { const [data] = await db.query('SELECT * FROM products ORDER BY id DESC'); res.json({ data }) }))
+  r.get('/admin/products', admin, wrap(async (_req, res) => { const [data] = await db.query('SELECT * FROM products ORDER BY sort_order ASC, id DESC'); res.json({ data }) }))
+  r.put('/admin/products/:id/sort',admin,wrap(async(req,res)=>{const value=req.body.sort_order;if(!Number.isSafeInteger(value)||value<0)throw fail('排序位置须为从 0 开始的整数');await transaction(async c=>{const [rows]=await c.query('SELECT id FROM products ORDER BY sort_order ASC,id DESC FOR UPDATE');const index=rows.findIndex(p=>String(p.id)===String(req.params.id));if(index<0)throw fail('商品不存在',404);if(value>=rows.length)throw fail(`排序位置不能大于 ${rows.length-1}`);const [item]=rows.splice(index,1);rows.splice(value,0,item);for(let i=0;i<rows.length;i++)await c.query('UPDATE products SET sort_order=? WHERE id=?',[i,rows[i].id])});res.json({ok:true})}))
   r.post('/admin/products', admin, wrap(async (req, res) => {
     const b = req.body; required(b.name, '请输入商品名称'); const cost = fromCents(toCents(b.cost)), reward = fromCents(toCents(b.reward)); const stock = Number(b.stock)
     const {options,images}=productLists(b)
     if (!Number.isSafeInteger(stock) || stock < 0) throw fail('库存无效')
-    await db.query('INSERT INTO products (name,category,description,image,cost,reward,stock,active,options,detail_images) VALUES (?,?,?,?,?,?,?,?,?,?)', [b.name, productCategory(b.category), b.description || '', b.image || '', cost, reward, stock, b.active === false ? 0 : 1, JSON.stringify(options), JSON.stringify(images)]); res.json({ ok: true })
+    await transaction(async c=>{await c.query('SELECT id FROM products ORDER BY id FOR UPDATE');await c.query('UPDATE products SET sort_order=sort_order+1');await c.query('INSERT INTO products (name,category,description,image,cost,reward,stock,active,options,detail_images) VALUES (?,?,?,?,?,?,?,?,?,?)', [b.name, productCategory(b.category), b.description || '', b.image || '', cost, reward, stock, b.active === false ? 0 : 1, JSON.stringify(options), JSON.stringify(images)])}); res.json({ ok: true })
   }))
   r.put('/admin/products/:id', admin, wrap(async (req, res) => {
     const b = req.body; required(b.name, '请输入商品名称'); const cost = fromCents(toCents(b.cost)), reward = fromCents(toCents(b.reward)); const stock = Number(b.stock); if (!Number.isSafeInteger(stock) || stock < 0) throw fail('库存无效')
