@@ -35,10 +35,42 @@ CREATE TABLE IF NOT EXISTS products (
   options JSON NULL,
   cost DECIMAL(12,2) NOT NULL,
   reward DECIMAL(12,2) NOT NULL,
+  channel ENUM('normal','city') NOT NULL DEFAULT 'normal',
+  scope ENUM('selected','all') NOT NULL DEFAULT 'selected',
+  version INT UNSIGNED NOT NULL DEFAULT 1,
   stock INT UNSIGNED NOT NULL DEFAULT 0,
   sort_order INT NOT NULL DEFAULT 0,
   active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS cities (
+  version INT UNSIGNED NOT NULL DEFAULT 1,
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(80) NOT NULL UNIQUE,
+  hot BOOLEAN NOT NULL DEFAULT FALSE,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order INT NOT NULL DEFAULT 0
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS city_stores (
+  version INT UNSIGNED NOT NULL DEFAULT 1,
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  city_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  address VARCHAR(500) NOT NULL,
+  phone VARCHAR(50) NOT NULL,
+  hours VARCHAR(200) NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  FOREIGN KEY (city_id) REFERENCES cities(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS city_product_stores (
+  product_id BIGINT UNSIGNED NOT NULL,
+  store_id BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (product_id, store_id),
+  FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+  FOREIGN KEY (store_id) REFERENCES city_stores(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS addresses (
@@ -64,15 +96,26 @@ CREATE TABLE IF NOT EXISTS orders (
   request_fingerprint CHAR(64) NOT NULL,
   product_name VARCHAR(200) NOT NULL,
   variant VARCHAR(200) NULL,
-  address JSON NOT NULL,
+  address JSON NULL,
   cost DECIMAL(12,2) NOT NULL,
   reward DECIMAL(12,2) NOT NULL,
   purchase_sequence INT UNSIGNED NOT NULL,
+  reward_wallet ENUM('product','commission') NULL DEFAULT NULL,
   commission_used DECIMAL(12,2) NULL DEFAULT NULL,
   recipient_id BIGINT UNSIGNED NOT NULL,
   reward_destination ENUM('ancestor','root') NOT NULL,
   status ENUM('pending','paid','shipped','completed','cancelled') NOT NULL DEFAULT 'completed',
   pickup_code VARCHAR(100) NULL,
+  channel ENUM('normal','city') NOT NULL DEFAULT 'normal',
+  city_id BIGINT UNSIGNED NULL,
+  city_name VARCHAR(80) NULL,
+  store_id BIGINT UNSIGNED NULL,
+  store_name VARCHAR(200) NULL,
+  store_address VARCHAR(500) NULL,
+  store_phone VARCHAR(50) NULL,
+  store_hours VARCHAR(200) NULL,
+  city_pickup_code VARCHAR(100) GENERATED ALWAYS AS (CASE WHEN channel='city' THEN pickup_code END) VIRTUAL,
+  UNIQUE KEY uq_city_pickup_code (city_pickup_code),
   pickup_message VARCHAR(500) NULL,
   notice_read BOOLEAN NOT NULL DEFAULT FALSE,
   received_at TIMESTAMP NULL DEFAULT NULL,

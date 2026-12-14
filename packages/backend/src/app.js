@@ -19,7 +19,7 @@ export function createApp({ db, secret, uploadDir = process.env.UPLOAD_DIR || pa
     catch { res.status(401).json({ message: '请先登录' }) }
   }
   app.get('/api/products', async (_req, res, next) => {
-    try { const [data] = await db.query('SELECT * FROM products WHERE active = 1 ORDER BY sort_order ASC, id DESC'); res.json({ data }) } catch (error) { next(error) }
+    try { const [data] = await db.query("SELECT * FROM products WHERE active = 1 AND channel='normal' ORDER BY sort_order ASC, id DESC"); res.json({ data }) } catch (error) { next(error) }
   })
   app.get('/api/me', auth, async (req, res, next) => {
     try { if (req.identity.role !== 'user') return res.status(403).json({ message: '无权限' }); const [[data]] = await db.query("SELECT u.id,u.phone,u.username,u.invite_code,u.is_root,u.balance,u.commission_balance,u.purchase_count,(SELECT COALESCE(SUM(o.cost-COALESCE(o.commission_used,0)),0) FROM orders o WHERE o.user_id=u.id AND o.status <> 'cancelled') product_spent FROM users u WHERE u.id = ? AND u.status = ?", [req.identity.id, 'active']); if (!data) return res.status(401).json({ message: '账户不可用' }); res.json({ data }) } catch (error) { next(error) }

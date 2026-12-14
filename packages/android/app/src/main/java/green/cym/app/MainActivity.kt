@@ -105,6 +105,17 @@ class MainActivity : Activity() {
                 if (!request.isForMainFrame) return false
                 val url = request.url.toString()
                 if (InvitePolicy.isTrusted(url)) return false
+                if (request.url.scheme == "tel") {
+                    val number = storeDialNumber(view.url.orEmpty(), url, request.hasGesture())
+                    if (number != null) {
+                        try {
+                            startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            Toast.makeText(this@MainActivity, "无法打开拨号界面", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    return true
+                }
                 if (request.url.scheme in listOf("http", "https")) {
                     try { startActivity(Intent(Intent.ACTION_VIEW, request.url)) } catch (_: Exception) { Toast.makeText(this@MainActivity, "无法打开外部链接", Toast.LENGTH_SHORT).show() }
                 }
