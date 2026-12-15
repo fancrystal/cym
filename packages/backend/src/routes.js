@@ -246,14 +246,27 @@ export function routes(db, secret, uploadDir) {
         address = JSON.stringify(row)
       }
       const [[spentRow]]=await c.query("SELECT COALESCE(SUM(cost-COALESCE(commission_used,0)),0) spent, COALESCE(SUM(cost),0) total FROM orders WHERE user_id=? AND status <> 'cancelled'",[buyer.id])
-      const wallet = rewardWallet(toCents(spentRow.total), toCents(product.cost))
-      let allocation;try{allocation=planPurchase({product:toCents(buyer.balance),commission:toCents(buyer.commission_balance),spent:toCents(spentRow.spent),cost:toCents(product.cost)})}catch(e){throw fail(e.message)}
+      let allocation;try{allocation=planPurchase({product:toCents(buyer.balance),commission:toCents(buyer.commission_balance),spent:toCents(spentRow.spent),purchaseCount:buyer.purchase_count,cost:toCents(product.cost)})}catch(e){throw fail(e.message)}
       const options = typeof product.options === 'string' ? JSON.parse(product.options) : (product.options || [])
       const option = options.find(x => x.id === req.body.variant); if ((options.length || (city && variant)) && !option) throw fail('请选择商品款式')
-      const [[root]] = await c.query("SELECT id FROM users WHERE is_root = 1 AND status = 'active' LIMIT 1 FOR UPDATE"); if (!root) throw fail('系统根账户未配置')
+      const [[root]] = await c.query("SELECT id,purchase_count FROM users WHERE is_root = 1 AND status = 'active' LIMIT 1 FOR UPDATE"); if (!root) throw fail('系统根账户未配置')
       const countsPurchase = toCents(product.reward) > 0
       const sequence = countsPurchase ? buyer.purchase_count + 1 : 0
-      const recipient = countsPurchase ? await resolveRewardRecipient({ buyerId: buyer.id, sequence, rootUserId: root.id, getParentId: async id => { const [[row]] = await c.query('SELECT parent_id FROM users WHERE id = ?', [id]); return row?.parent_id }, getPurchaseCount: async id => { const [[row]] = await c.query('SELECT purchase_count FROM users WHERE id = ? FOR UPDATE', [id]); return row?.purchase_count || 0 } }) : { recipientId: root.id, destination: 'root' }
+      // 只使用已锁定的实际收款人次数。上级不符合资格时按根账户判断。
+      const counts = new Map([[root.id, root.purchase_count]])
+      const recipient = countsPurchase ? await resolveRewardRecipient({
+        buyerId: buyer.id, sequence, rootUserId: root.id,
+        getParentId: async id => {
+          const [[row]] = await c.query('SELECT parent_id FROM users WHERE id = ?', [id])
+          return row?.parent_id
+        },
+        getPurchaseCount: async id => {
+          const [[row]] = await c.query('SELECT purchase_count FROM users WHERE id = ? FOR UPDATE', [id])
+          counts.set(id, row?.purchase_count ?? 0)
+          return counts.get(id)
+        }
+      }) : { recipientId: root.id, destination: 'root' }
+      const wallet = rewardWallet(toCents(spentRow.total), toCents(product.cost), counts.get(recipient.recipientId))
       await c.query('UPDATE users SET balance = balance - ?, commission_balance = commission_balance - ?, purchase_count = purchase_count + ? WHERE id = ?', [fromCents(allocation.productUsed),fromCents(allocation.commissionUsed),countsPurchase ? 1 : 0,buyer.id])
       const rewardColumn = wallet === 'product' ? 'balance' : 'commission_balance'
       await c.query(`UPDATE users SET ${rewardColumn} = ${rewardColumn} + ? WHERE id = ?`, [product.reward, recipient.recipientId])

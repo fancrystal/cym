@@ -54,4 +54,32 @@ test('佣金券真实购买、门槛、退款及产品券隔离', {skip:process.
     assert.equal(account.commission_balance,wallet==='commission'?'5.00':'0.00')
     assert.equal((await call(`/admin/orders/${id}/cancel`,adm,'POST',{}))[0],200)
   }
+
+  // 同一低额订单，收佣人复购 9 次和 10 次分别发不同券种。降级后仍按原订单回收。
+  await db.query('UPDATE products SET cost=5 WHERE id=?',[product])
+  for (const n of [9,10]) {
+    await db.query('UPDATE users SET purchase_count=0 WHERE id=?',[buyer])
+    await db.query('UPDATE users SET purchase_count=? WHERE id=?',[n,parent])
+    const id=await buy()
+    const [[row]]=await db.query('SELECT reward_wallet,recipient_id FROM orders WHERE id=?',[id])
+    assert.equal(row.recipient_id,parent)
+    assert.equal(row.reward_wallet,n===10?'product':'commission')
+    await db.query('UPDATE users SET purchase_count=1 WHERE id=?',[parent])
+    assert.equal((await call('/admin/orders/'+id+'/cancel',adm,'POST',{}))[0],200)
+    const [[account]]=await db.query('SELECT balance,commission_balance FROM users WHERE id=?',[parent])
+    assert.equal(account.balance,'0.00')
+    assert.equal(account.commission_balance,'0.00')
+  }
+  // 后台调整次数后直接生效，优先支付，免佣单不增加次数。
+  await db.query('UPDATE products SET reward=0,stock=10 WHERE id=?',[product])
+  for (const n of [9,10,9]) {
+    assert.equal((await call('/admin/users/'+buyer+'/purchase-count',adm,'PUT',{purchase_count:n}))[0],200)
+    const [,profile]=await call('/me',user)
+    assert.equal(profile.data.commission_unlocked,n===10)
+    assert.equal(profile.data.commission_balance,'50.00')
+    const id=await buy()
+    const [[row]]=await db.query('SELECT commission_used FROM orders WHERE id=?',[id])
+    assert.equal(row.commission_used,n===10?'5.00':'0.00')
+    assert.equal((await call('/admin/orders/'+id+'/cancel',adm,'POST',{}))[0],200)
+  }
 })
