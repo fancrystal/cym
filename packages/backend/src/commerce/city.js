@@ -19,6 +19,13 @@ function field(value, max, name, optional = false) {
   if (typeof value !== 'string' || (!optional && !value.trim()) || value.trim().length > max) throw fail(`${name}无效，最多 ${max} 字`)
   return value.trim()
 }
+function storePhoto(value) {
+  if (value == null || value === '') return null
+  if (typeof value !== 'string' || !/^\/api\/uploads\/[a-f0-9]{40}\.(jpg|png|gif|webp)$/.test(value)) {
+    throw fail('请上传有效的门店照片')
+  }
+  return value
+}
 function sortOrder(value = 0) {
   if (!Number.isInteger(value) || value < 0 || value > 2147483647) throw fail('排序须为非负整数')
   return value
@@ -104,6 +111,7 @@ async function saveLocation(c, table, key, body) {
     Object.assign(data, {
       city_id: city.id, address: field(b.address, 500, '详细地址'),
       phone: field(b.phone, 50, '联系电话'), hours: field(b.hours, 200, '营业时间'),
+      photo: storePhoto(b.photo),
     })
   } else {
     data.hot = flag(b.hot ?? false)
@@ -190,15 +198,15 @@ export function cityRoutes(r, { db, admin, transaction, wrap, productLists, prod
   }))
   r.get('/city/products', wrap(async (req, res) => {
     const cityId = id(req.query.city_id)
-    const [rows] = await db.query(`SELECT p.*,t.name city_name,s.id store_id,s.name store_name,s.address,s.phone,s.hours
+    const [rows] = await db.query(`SELECT p.*,t.name city_name,s.id store_id,s.name store_name,s.address,s.phone,s.hours,s.photo store_photo
       ${available} AND s.city_id=? ORDER BY p.sort_order,p.id DESC,s.id`, [cityId])
     const products = new Map()
-    for (const { city_name, store_id, store_name, address, phone, hours, ...p } of rows) {
+    for (const { city_name, store_id, store_name, address, phone, hours, store_photo, ...p } of rows) {
       if (!products.has(p.id)) products.set(p.id, { ...p, stores: [] })
       const store_token = storeToken(p, {
         city_id: cityId, city_name, store_id, store_name, store_address: address, store_phone: phone, store_hours: hours,
       })
-      products.get(p.id).stores.push({ id: store_id, name: store_name, city_id: cityId, address, phone, hours, active: 1, store_token })
+      products.get(p.id).stores.push({ id: store_id, name: store_name, city_id: cityId, address, phone, hours, photo: store_photo, active: 1, store_token })
     }
     res.json({ data: [...products.values()] })
   }))

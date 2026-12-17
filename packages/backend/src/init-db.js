@@ -32,7 +32,7 @@ try {
   if(accountColumn.max_length<255)await connection.query('ALTER TABLE withdrawals MODIFY COLUMN account_number VARCHAR(255) NOT NULL')
   for (const [table, columns] of Object.entries({
     cities: ['version INT UNSIGNED NOT NULL DEFAULT 1'],
-    city_stores: ['version INT UNSIGNED NOT NULL DEFAULT 1'],
+    city_stores: ['version INT UNSIGNED NOT NULL DEFAULT 1', 'photo VARCHAR(100) NULL'],
     products: [
       "channel ENUM('normal','city') NOT NULL DEFAULT 'normal'",
       "scope ENUM('selected','all') NOT NULL DEFAULT 'selected'",

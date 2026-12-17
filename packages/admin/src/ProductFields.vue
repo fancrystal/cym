@@ -1,11 +1,27 @@
 <script setup>
 import { toRef } from 'vue'
+import { uploadImage } from './uploadImage.js'
 import { categoryOptions } from '../../shared/categories.js'
 const props=defineProps(['product','products','token','notice','city'])
 const edit=toRef(props,'product'), token=toRef(props,'token')
 const uploading=defineModel('uploading')
 const notice=props.notice
-async function uploadImages(event,cover=false){const form=edit.value, files=Array.from(event.target.files||[]);event.target.value='';if(!files.length||!form)return;if(!cover && form.detail_images.length+files.length>9){notice('详情图片最多上传 9 张');return}uploading.value=true;try{for(const file of files){if(file.size>5*1024*1024)throw new Error('每张图片不能超过 5MB');const response=await fetch('/api/admin/uploads',{method:'POST',headers:{'Content-Type':file.type,Authorization:`Bearer ${token.value}`},body:file});const data=await response.json();if(!response.ok)throw new Error(data.message||'图片上传失败');if(edit.value!==form)return;if(cover)form.image=data.data.url;else form.detail_images.push(data.data.url)}notice('图片上传成功')}catch(e){notice(e)}finally{uploading.value=false}}
+async function uploadImages(event,cover=false){
+  const form=edit.value, files=Array.from(event.target.files||[])
+  event.target.value=''
+  if(!files.length||!form)return
+  if(!cover && form.detail_images.length+files.length>9){notice('详情图片最多上传 9 张');return}
+  uploading.value=true
+  try{
+    for(const file of files){
+      const url=await uploadImage(file,token.value)
+      if(edit.value!==form)return
+      if(cover)form.image=url
+      else form.detail_images.push(url)
+    }
+    notice('图片上传成功')
+  }catch(e){notice(e)}finally{uploading.value=false}
+}
 function addOption(){edit.value.options.push({id:crypto.randomUUID(),label:''})}
 </script>
 <template>

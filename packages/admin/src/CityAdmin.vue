@@ -3,6 +3,7 @@ import {computed,ref,onMounted} from 'vue'
 import {categoryName, categoryOptions, filterProducts} from '../../shared/categories.js'
 import ProductFields from './ProductFields.vue'
 import StorePicker from './StorePicker.vue'
+import { uploadImage } from './uploadImage.js'
 
 const props=defineProps(['api','notice','normal','token'])
 const pages={cities:'城市管理',stores:'分店管理',products:'同城商品'}
@@ -72,6 +73,20 @@ function open(kind,row={}){
     selected.value=row.id?links(row):[]
   }
   if(kind==='assign'||kind==='copy')selected.value=products.value.filter(p=>linked(p,row.id)).map(p=>p.id)
+}
+async function uploadStorePhoto(event){
+  const file=event.target.files?.[0], draft=form.value
+  event.target.value=''
+  if(!file||busy.value||uploading.value)return
+  uploading.value=true
+  error.value=''
+  try{
+    draft.photo=await uploadImage(file,props.token)
+  }catch(e){
+    error.value=e.message
+  }finally{
+    uploading.value=false
+  }
 }
 function copyNormal(p){
   open('products')
@@ -243,6 +258,16 @@ async function save(){
           <label class="check"><input type="checkbox" v-model="form.hot">热门城市</label>
         </template>
         <template v-else>
+          <div class="image-field">
+            <label>{{ form.photo?'替换门店照片':'上传门店照片' }}（选填，最多 5MB）
+              <input type="file" accept="image/jpeg,image/png,image/webp,image/gif"
+                :disabled="busy||uploading" @change="uploadStorePhoto">
+            </label>
+            <div v-if="form.photo" class="image-preview">
+              <img :src="form.photo" alt="门店照片">
+              <button type="button" class="outline" :disabled="busy||uploading" @click="form.photo=null">清除照片</button>
+            </div>
+          </div>
           <label>完整地址<textarea required maxlength="500" v-model.trim="form.address"></textarea></label>
           <label>联系电话<input type="tel" required maxlength="50" v-model.trim="form.phone"></label>
           <label>营业时间<input required maxlength="200" placeholder="例如 09:00–20:00" v-model.trim="form.hours"></label>

@@ -9,6 +9,7 @@ const emit = defineEmits(['login', 'notify', 'purchased', 'leave', 'refresh'])
 const cities = ref([]), city = ref(null), choosing = ref(false), cityQuery = ref('')
 const products = ref([]), query = ref(''), category = ref(''), count = ref(10)
 const product = ref(null), store = ref(null), storeQuery = ref(''), variant = ref('')
+const failedPhotos = ref(new Set())
 const loading = ref(false), failed = ref(false), busy = ref(false), ticket = ref(null)
 const pending = ref(null), retryHint = ref(''), needsLogin = ref(false)
 function setRetryStatus(status) {
@@ -113,6 +114,7 @@ function selectCity(item) {
   load(item.id)
 }
 function openProduct(p) {
+  failedPhotos.value.clear()
   product.value = p
   storeQuery.value = variant.value = ''
   store.value = p.stores.length === 1 ? p.stores[0] : null
@@ -242,7 +244,10 @@ onUnmounted(() => {
             <input v-if="product.stores.length>1" v-model="storeQuery" type="search" placeholder="搜索店名或地址">
             <label v-for="s in stores" :key="s.id" :class="{chosen:store?.id===s.id}">
               <input type="radio" v-model="store" :value="s" :disabled="busy">
-              <span><b>{{ s.name }}</b><br>{{ s.address }}<br>{{ s.phone }} · {{ s.hours || '营业时间请咨询门店' }}</span>
+              <img v-if="s.photo && !failedPhotos.has(s.photo)" class="store-photo" :src="s.photo"
+                :alt="s.name+'门店照片'" loading="lazy" @error="failedPhotos.add(s.photo)">
+              <span v-else class="store-photo">暂无照片</span>
+              <span class="store-info"><b>{{ s.name }}</b><br>{{ s.address }}<br>{{ s.phone }} · {{ s.hours || '营业时间请咨询门店' }}</span>
             </label>
             <p v-if="!stores.length">没有匹配门店，请更换关键词</p>
             <img v-for="url in asList(product.detail_images)" :key="url" :src="url" class="details" alt="商品详情">
@@ -289,6 +294,8 @@ label{display:flex;align-items:start;gap:6px;margin-top:8px;line-height:1.65;acc
 label.chosen,.cities button.chosen{background:#fff5f4;border-color:#ef5555;color:#b61f22}
 .summary{display:flex;gap:12px;align-items:center}
 .summary img{width:80px;height:80px;object-fit:cover;border-radius:8px}
+.store-photo{flex:none;width:clamp(52px,17vw,72px);aspect-ratio:1;object-fit:cover;border-radius:8px;display:grid;place-items:center;background:#f1ece8;color:#76645c;font-size:12px}
+.store-info{min-width:0;overflow-wrap:anywhere}
 .price{color:#da272a;font-weight:bold;font-size:19px;margin:4px 0}
 .details{display:block;width:100%;margin-top:10px}
 footer{padding:10px 14px;border-top:1px solid #eee}
