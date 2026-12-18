@@ -98,6 +98,7 @@ test('同城多店、跨城隔离、上下架、交易幂等、凭证快照及�
     return r.insertId
   }
   const parent=await account(null), buyer=await account(parent)
+  await db.query('UPDATE users SET balance=235,commission_balance=45 WHERE id=?',[buyer])
   const user=jwt.sign({id:buyer,role:'user'},secret)
   await call('/admin/city',user,'GET',undefined,403)
   const payload={product_id:id,city_id:a,store_id:a1,cost:'280.00',request_id:randomUUID()}
@@ -117,7 +118,8 @@ test('同城多店、跨城隔离、上下架、交易幂等、凭证快照及�
   assert.equal(first.pickup_code,retry.pickup_code)
   await buy({store_id:a3},409)
   const [[state]]=await db.query('SELECT balance,purchase_count FROM users WHERE id=?',[buyer])
-  assert.equal(state.balance,'220.00')
+  assert.equal(state.balance,'0.00')
+  assert.equal(first.commission_used,'45.00')
   assert.equal(state.purchase_count,1)
   const [[paid]]=await db.query('SELECT balance,commission_balance FROM users WHERE id=?',[parent])
   assert.equal(paid.balance,'30.00')

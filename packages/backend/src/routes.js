@@ -245,8 +245,8 @@ export function routes(db, secret, uploadDir) {
         if (!row) throw fail('请选择有效收货地址')
         address = JSON.stringify(row)
       }
-      const [[spentRow]]=await c.query("SELECT COALESCE(SUM(cost-COALESCE(commission_used,0)),0) spent, COALESCE(SUM(cost),0) total FROM orders WHERE user_id=? AND status <> 'cancelled'",[buyer.id])
-      let allocation;try{allocation=planPurchase({product:toCents(buyer.balance),commission:toCents(buyer.commission_balance),spent:toCents(spentRow.spent),purchaseCount:buyer.purchase_count,cost:toCents(product.cost)})}catch(e){throw fail(e.message)}
+      const [[spentRow]]=await c.query("SELECT COALESCE(SUM(cost),0) total FROM orders WHERE user_id=? AND status <> 'cancelled'",[buyer.id])
+      let allocation;try{allocation=planPurchase({product:toCents(buyer.balance),commission:toCents(buyer.commission_balance),cost:toCents(product.cost)})}catch(e){throw fail(e.message)}
       const options = typeof product.options === 'string' ? JSON.parse(product.options) : (product.options || [])
       const option = options.find(x => x.id === req.body.variant); if ((options.length || (city && variant)) && !option) throw fail('请选择商品款式')
       const [[root]] = await c.query("SELECT id,purchase_count FROM users WHERE is_root = 1 AND status = 'active' LIMIT 1 FOR UPDATE"); if (!root) throw fail('系统根账户未配置')
