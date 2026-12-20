@@ -1,5 +1,5 @@
 import { cityRoutes, pickupSnapshot, cityAmount, insertOrder } from './commerce/city.js'
-import { countTeamMembers } from './commerce/team-count.js'
+import { listAdminUsers } from './admin-users.js'
 import express from 'express'
 import bcrypt from 'bcryptjs'
 import crypto from 'node:crypto'
@@ -287,7 +287,9 @@ export function routes(db, secret, uploadDir) {
       return { id: order.insertId, order_no: orderNo }
     }); res.json({ data })
   }))
-  r.get('/admin/users', admin, wrap(async (req, res) => { const q = String(req.query.q || '').trim().slice(0, 100); const pattern = `%${q}%`; const [data] = await db.query('SELECT u.id,u.phone,u.username,u.invite_code,u.parent_id,u.is_root,u.status,u.balance,u.purchase_count,u.created_at,p.username parent_username,p.phone parent_phone FROM users u LEFT JOIN users p ON p.id=u.parent_id WHERE (? = ? OR u.username LIKE ? OR u.phone LIKE ? OR CAST(u.id AS CHAR) = ?) ORDER BY u.id DESC LIMIT 500', [q,'',pattern,pattern,q]); const [relations]=await db.query('SELECT id,parent_id FROM users'); const counts=countTeamMembers(relations); for(const row of data) row.team_count=counts.get(Number(row.id))||0; res.json({ data }) }))
+  r.get('/admin/users', admin, wrap(async (req, res) => {
+    res.json(await listAdminUsers(db, req.query))
+  }))
   r.post('/admin/users', admin, wrap(async (req, res) => {
     const {phone,password}=req.body, parentPhone=String(req.body.parent_phone || '').trim()
     if (!phoneValid(phone) || typeof password !== 'string' || password.length < 6 || password.length > 64) throw fail('请填写有效的手机号和 6 至 64 位密码')

@@ -4,7 +4,7 @@ import { createApp } from '../src/app.js'
 import jwt from 'jsonwebtoken'
 
 test('后台用户列表返回上级和完整团队人数并限制权限', async t => {
-  const db={query:async sql=>sql.includes('FROM admins')?[[{id:1}]]:sql.includes('LEFT JOIN users p')?[[{id:1,parent_username:null,parent_phone:null},{id:2,parent_username:'parent',parent_phone:'123'}]]:sql==='SELECT id,parent_id FROM users'?[[{id:1,parent_id:null},{id:2,parent_id:1},{id:3,parent_id:2}]]:[[]]}
+  const db={query:async sql=>sql.includes('FROM admins')?[[{id:1}]]:sql.includes('COUNT(*) AS total')?[[{total:2}]]:sql.includes('LEFT JOIN users p')?[[{id:1,parent_username:null,parent_phone:null},{id:2,parent_username:'parent',parent_phone:'123'}]]:sql==='SELECT id,parent_id FROM users'?[[{id:1,parent_id:null},{id:2,parent_id:1},{id:3,parent_id:2}]]:[[]]}
   const secret='test-secret',server=createApp({db,secret}).listen(0,'127.0.0.1'); t.after(()=>server.close()); await new Promise(resolve=>server.once('listening',resolve))
   const url=`http://127.0.0.1:${server.address().port}/api/admin/users`, headers=role=>({authorization:`Bearer ${jwt.sign({id:1,role},secret)}`})
   assert.equal((await fetch(url,{headers:headers('user')})).status,403)

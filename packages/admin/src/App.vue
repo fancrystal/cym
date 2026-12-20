@@ -1,3 +1,8 @@
+<style scoped>
+.user-pages { position: sticky; top: 0; background: white; flex-wrap: wrap; gap: 6px; }
+.user-pages button:disabled { opacity: .5; cursor: default; }
+</style>
+
 <script setup>
 import { ref, onMounted } from 'vue'
 import HelpCenter from './HelpCenter.vue'
@@ -44,17 +49,43 @@ async function submitDirectWithdrawal(){const d=directWithdrawal.value;if(!d||di
 const withdrawalList=ref([]), withdrawalBusy=ref(false)
 const uploading=ref(false)
 const blank=()=>({name:'',category:'',description:'',image:'',cost:'0',reward:'0',stock:0,active:true,options:[],detail_images:[]})
-async function api(path,opts={}) { const response=await fetch('/api'+path,{...opts,headers:{'Content-Type':'application/json',...(token.value?{Authorization:`Bearer ${token.value}`}:{})},body:opts.body?JSON.stringify(opts.body):undefined});const data=await response.json();if(!response.ok)throw new Error(data.message||'操作失败');return data.data??data }
+async function apiResponse(path,opts={}) { const response=await fetch('/api'+path,{...opts,headers:{'Content-Type':'application/json',...(token.value?{Authorization:`Bearer ${token.value}`}:{})},body:opts.body?JSON.stringify(opts.body):undefined});const data=await response.json();if(!response.ok)throw new Error(data.message||'操作失败');return data }
+async function api(path,opts){
+  const data=await apiResponse(path,opts)
+  return data.data??data
+}
+
+const userPage=ref(1), userTotal=ref(0), userPages=ref(1), usersLoading=ref(false)
+const userHeading=ref(null)
+let userRequest=0, appliedSearch=''
+async function loadUsers(page=userPage.value,q=appliedSearch){
+  const request=++userRequest
+  usersLoading.value=true
+  try{
+    const result=await apiResponse('/admin/users?'+new URLSearchParams({q,page}))
+    if(request!==userRequest)return
+    if(result.page!==userPage.value)userHeading.value?.scrollIntoView({block:'start'})
+    appliedSearch=q
+    users.value=result.data
+    userPage.value=result.page
+    userTotal.value=result.total
+    userPages.value=result.totalPages
+  }catch(e){
+    if(request===userRequest)notice(e)
+  }finally{
+    if(request===userRequest)usersLoading.value=false
+  }
+}
 function notice(e){message.value=e?.message||e;setTimeout(()=>message.value='',3000)}
-async function refresh(){if(tab.value==='city')cityAdmin.value?.load();if(tab.value==='orders')loadCatalog();loadOrders();try{[overview.value,users.value,products.value]=await Promise.all(['/admin/overview','/admin/users?q='+encodeURIComponent(userSearch.value.trim()),'/admin/products'].map(api));if(tab.value==='withdrawals')withdrawalList.value=await api('/admin/withdrawals');if(tab.value==='support')await loadSupport()}catch(e){notice(e)}}
+async function refresh(){if(tab.value==='city')cityAdmin.value?.load();if(tab.value==='orders')loadCatalog();loadOrders();try{[overview.value,products.value]=await Promise.all([api('/admin/overview'),api('/admin/products'),tab.value==='users' && loadUsers()]);if(tab.value==='withdrawals')withdrawalList.value=await api('/admin/withdrawals');if(tab.value==='support')await loadSupport()}catch(e){notice(e)}}
 async function showWithdrawalAccount(item){try{item.account=await api('/admin/withdrawals/'+item.id)}catch(e){notice(e)}}
 async function reviewWithdrawal(item,action){if(withdrawalBusy.value)return;let reason='';if(action==='reject'){reason=prompt('请输入驳回原因')?.trim();if(!reason)return}else if(!confirm('确认处理这笔提现申请？'))return;withdrawalBusy.value=true;try{await api('/admin/withdrawals/'+item.id+'/'+action,{method:'POST',body:{reason}});notice(action==='reject'?'已驳回并退回产品券':'提现已确认');await refresh()}catch(e){notice(e)}finally{withdrawalBusy.value=false}}
 async function showLedger(user){try{ledger.value={user,entries:await api('/admin/users/'+user.id+'/transactions')}}catch(e){notice(e)}}
-async function createUser(){if(creatingUser.value)return;creatingUser.value=true;try{await api('/admin/users',{method:'POST',body:newUser.value});newUser.value=null;userSearch.value='';notice('用户已创建');await refresh()}catch(e){notice(e)}finally{creatingUser.value=false}}
+async function createUser(){if(creatingUser.value)return;creatingUser.value=true;try{await api('/admin/users',{method:'POST',body:newUser.value});newUser.value=null;userSearch.value='';appliedSearch='';userPage.value=1;notice('用户已创建');await refresh()}catch(e){notice(e)}finally{creatingUser.value=false}}
 function addressText(order){try { const a=typeof order.address==='string'?JSON.parse(order.address):order.address; return [a.contact_name,a.contact_phone,a.province,a.city,a.district,a.detail].filter(Boolean).join(' ') } catch { return '' }}
 async function signIn(){try{const result=await api('/admin/login',{method:'POST',body:login.value});token.value=result.token;localStorage.setItem('cym-admin-token',result.token);await refresh()}catch(e){notice(e)}}
 function signOut(){token.value='';withdrawalList.value=[];localStorage.removeItem('cym-admin-token')}
-function go(value){if(value==='orders'){loadCatalog();loadOrders()}if(value==='support')loadSupport();tab.value=value;menu.value=false;if(value==='withdrawals')refresh();else withdrawalList.value=[]}
+function go(value){if(value==='users')loadUsers();if(value==='orders'){loadCatalog();loadOrders()}if(value==='support')loadSupport();tab.value=value;menu.value=false;if(value==='withdrawals')refresh();else withdrawalList.value=[]}
 async function save(){if(uploading.value)return;try{const options=edit.value.options.map(o=>({...o,label:o.label.trim()}));if(options.some(o=>!o.label))throw new Error('请填写款式名称或删除空款式');const body={...edit.value,options};await api('/admin/products'+(edit.value.id?'/'+edit.value.id:''),{method:edit.value.id?'PUT':'POST',body});edit.value=null;notice('商品已保存');await refresh()}catch(e){notice(e)}}
 const editUser=ref(null), editUserBusy=ref(false)
 function openUserProfile(user){editUser.value={id:user.id,phone:user.phone,username:user.username,password:''}}
@@ -75,7 +106,15 @@ onMounted(()=>{if(token.value)refresh()})
 <CityAdmin v-if="tab==='city'" ref="cityAdmin" :api="api" :notice="notice" :token="token" :normal="products" />
 <template v-if="tab==='support'"><section class="panel"><h2>留言管理</h2><div v-for="u in supportUsers" :key="u.id" class="row"><button class="outline" @click="selectSupport(u)">{{ u.username }} · {{ u.phone }} <span v-if="u.pending">（待回复 {{ u.pending }}）</span></button></div><p v-if="!supportUsers.length">暂无留言</p></section><section v-if="supportUser" class="panel"><h2>{{ supportUser.username }} 的留言</h2><div v-for="item in supportMessages" :key="item.id" class="row"><div><b>{{ item.sender==='user' ? '用户' : '客服' }}</b><small>{{ item.created_at }}</small><p style="white-space:pre-wrap;overflow-wrap:anywhere">{{ item.content }}</p></div></div><textarea v-model="supportReply" maxlength="1000" placeholder="输入回复"></textarea><button class="primary" :disabled="supportBusy" @click="replySupport">发送回复</button></section></template>
 <template v-if="tab==='overview'"><div class="metrics"><article><span>成交订单</span><strong>{{ overview.order_count || 0 }}</strong><small>累计订单</small></article><article><span>产品券消耗</span><strong>{{ overview.total_cost || '0.00' }}</strong><small>累计消耗</small></article><article><span>商圈收益</span><strong>{{ overview.total_reward || '0.00' }}</strong><small>累计发放</small></article><article><span>商圈用户</span><strong>{{ overview.user_count || 0 }}</strong><small>用户总数</small></article></div><section class="panel"><h2>近 30 天成交趋势</h2><div v-for="row in overview.trend" :key="row.day" class="row"><b>{{ row.day }}</b><span>{{ row.order_count }} 笔 · {{ row.total_cost }} 券</span></div><p v-if="!overview.trend?.length" class="empty">暂无成交记录</p></section><section class="panel"><h2>商品成交排行</h2><div v-for="p in overview.products" :key="p.product_id" class="row"><b>{{ p.product_name }}</b><span>{{ p.order_count }} 笔 · {{ p.total_cost }} 券</span></div><p v-if="!overview.products?.length" class="empty">暂无成交记录</p></section></template>
-<template v-if="tab==='users'"><section class="panel"><h2>用户列表 <small>最多显示 500 人</small></h2><form @submit.prevent="refresh"><input v-model="userSearch" placeholder="搜索用户名、手机号或 ID"><button class="outline">搜索</button></form><div v-for="u in users" :key="u.id" class="item"><div class="item-main"><b>{{ u.username }}</b><small>{{ u.phone }} · ID {{ u.id }} · {{ u.status==='active'?'正常':'已停用' }} <span v-if="u.is_root">· 根账户</span></small><small>直属上级：{{ u.parent_username ? `${u.parent_username}（${u.parent_phone}）` : '无' }}</small><small>团队人数：{{ u.team_count }} 人</small></div><div><span>余额</span><b>{{ u.balance }} 券</b></div><div><span>复购</span><b>{{ u.purchase_count }} 次</b></div><div><button class="outline" @click="showLedger(u)">流水</button><button class="outline" @click="openUserProfile(u)">重置资料</button><button class="outline" @click="editPurchaseCount(u)">修改复购次数</button><button class="outline" @click="topup(u)">充值</button><button class="outline" @click="startDirectWithdrawal(u)">代用户提现</button><button v-if="!u.is_root" class="outline" @click="toggleUser(u)">{{ u.status==='active'?'停用':'启用' }}</button></div></div><p v-if="!users.length" class="empty">暂无用户</p></section></template>
+<template v-if="tab==='users'"><section class="panel">
+<h2 ref="userHeading">用户列表 <small>共 {{ userTotal }} 人 · 每页 100 人</small></h2>
+<form @submit.prevent="loadUsers(1,userSearch.trim())"><input v-model="userSearch" placeholder="搜索用户名、手机号或 ID"><button class="outline">搜索</button></form>
+<div class="row user-pages" aria-label="用户列表分页" role="group">
+  <button class="outline" :disabled="usersLoading || userPage<=1" @click="loadUsers(userPage-1)">上一页</button>
+  <span aria-live="polite">{{ usersLoading ? '加载中…' : `第 ${userPage} / ${userPages} 页` }}</span>
+  <button class="outline" :disabled="usersLoading || userPage>=userPages" @click="loadUsers(userPage+1)">下一页</button>
+</div>
+<div v-for="u in users" :key="u.id" class="item"><div class="item-main"><b>{{ u.username }}</b><small>{{ u.phone }} · ID {{ u.id }} · {{ u.status==='active'?'正常':'已停用' }} <span v-if="u.is_root">· 根账户</span></small><small>直属上级：{{ u.parent_username ? `${u.parent_username}（${u.parent_phone}）` : '无' }}</small><small>团队人数：{{ u.team_count }} 人</small></div><div><span>余额</span><b>{{ u.balance }} 券</b></div><div><span>复购</span><b>{{ u.purchase_count }} 次</b></div><div><button class="outline" @click="showLedger(u)">流水</button><button class="outline" @click="openUserProfile(u)">重置资料</button><button class="outline" @click="editPurchaseCount(u)">修改复购次数</button><button class="outline" @click="topup(u)">充值</button><button class="outline" @click="startDirectWithdrawal(u)">代用户提现</button><button v-if="!u.is_root" class="outline" @click="toggleUser(u)">{{ u.status==='active'?'停用':'启用' }}</button></div></div><p v-if="!usersLoading && !users.length" class="empty">暂无用户</p></section></template>
 <template v-if="tab==='products'"><section class="panel"><h2>商圈商品 <small>{{ products.length }} 件</small></h2><div v-for="p in products" :key="p.id" class="item"><div class="item-main"><b>{{ p.name }}</b><small>{{ categoryName(p.category) }} · {{ p.active?'已上架':'已下架' }} · 库存 {{ p.stock }}</small></div><div><span>消耗</span><b>{{ p.cost }} 券</b></div><div><span>收益</span><b>{{ p.reward }} 券</b></div><div><button class="outline" @click="modify(p)">编辑</button><button class="outline" @click="setProductSort(p)">排序 {{ p.sort_order }}</button><button class="outline" @click="markOutOfStock(p)">暂时缺货</button><button class="outline" @click="deleteProduct(p)">删除</button></div></div><p v-if="!products.length" class="empty">暂无商品，请添加</p></section></template>
 <template v-if="tab==='withdrawals'"><section class="panel"><h2>提现申请 <small>待处理优先</small></h2><div v-for="w in withdrawalList" :key="w.id" class="order"><div class="row"><div><b>{{ w.username }} · {{ w.phone }}</b><small>申请 #{{ w.id }} · {{ w.created_at }}</small></div><b>{{ w.admin_direct ? '管理员代提现' : {pending:'待审核',approved:'待确认',paid:'已确认',rejected:'已驳回'}[w.status] }}</b></div><p v-if="w.admin_direct">管理员代提现扣除 {{ w.amount }} 产品券</p><p v-else>申请 {{ w.amount }} 产品券 · 手续费 {{ w.fee }} · 应转账 {{ w.net }} 元</p><p v-if="!w.admin_direct">支付宝账号：{{ w.account_number }}</p><button v-if="!w.admin_direct" class="outline" @click="showWithdrawalAccount(w)">查看收款信息</button><p v-if="w.account">收款人：{{ w.account.account_name }} · 支付宝账号：{{ w.account.account_number }}</p><p v-if="w.reason">驳回原因：{{ w.reason }}</p><button v-if="w.status==='pending' || w.status==='approved'" class="outline" :disabled="withdrawalBusy" @click="reviewWithdrawal(w,'confirm')">确认提现</button><ProofThumb v-if="w.has_proof" :key="w.id+'-'+(w.proofVersion||0)" :id="w.id" :token="token" /><p v-if="w.transfer_note">转账记录：{{ w.transfer_note }}</p><button v-if="w.status==='pending'" class="outline" :disabled="withdrawalBusy" @click="reviewWithdrawal(w,'reject')">驳回并退券</button></div><p v-if="!withdrawalList.length" class="empty">暂无提现申请</p></section></template>
 <template v-if="tab==='orders'"><section class="panel"><h2>订单列表 <small>最多显示 500 笔</small></h2>
