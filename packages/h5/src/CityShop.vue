@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { catalogPoll, productChange } from './catalog.js'
 import { categoryName, filterProducts } from '../../shared/categories.js'
 import { secureId } from './secure-id.js'
 import PickupTicket from './PickupTicket.vue'
@@ -45,7 +46,8 @@ const checkoutLabel = computed(() => {
   if (choices.value.length && variant.value === '') return '请选择款式'
   return '确认购买 · ' + product.value.cost + ' 券'
 })
-const blocked = computed(() => busy.value || Boolean(pending.value) || Boolean(props.loggedIn &&
+const productAlert = ref('')
+const blocked = computed(() => !!productAlert.value || busy.value || Boolean(pending.value) || Boolean(props.loggedIn &&
   props.me?.id && (Number(props.me.is_root) || !store.value || (choices.value.length && variant.value === ''))))
 const dialog = computed(() => Boolean(choosing.value || product.value || ticket.value))
 function asList(value) {
@@ -71,38 +73,54 @@ function back() {
 defineExpose({ back, updateTicket })
 function close() { if (!back()) emit('leave') }
 
-let generation = 0
 const active = row => row.active == null || Number(row.active) === 1
 const bySort = (a,b) => Number(a.sort_order || 0) - Number(b.sort_order || 0)
-async function load(id = localStorage.getItem(cityKey)) {
-  const current = ++generation
+async function readCatalog(signal) {
+  const id = localStorage.getItem(cityKey)
+  const opts = { signal, cache: 'no-store' }
+  const list = await props.api('/city/cities', opts)
+  const available = list.filter(active).sort(bySort)
+  const current = available.find(c => String(c.id) === id)
+  if (!current || signal.aborted) return { available, rows: [] }
+  const rows = await props.api('/city/products?city_id=' + current.id, opts)
+  const unique = new Map()
+  for (const p of rows.filter(active).sort(bySort)) {
+    const stores = p.stores.filter(s => active(s) && String(s.city_id) === id)
+    if (stores.length) unique.set(p.id, { ...p, stores })
+  }
+  return { available, current, rows: [...unique.values()] }
+}
+
+const cityPoll = catalogPoll(readCatalog, ({ available, current, rows }) => {
+  loading.value = failed.value = false
+  cities.value = available
+  products.value = rows
+  if (!current) {
+    if (city.value) emit('notify', '当前城市已停用，请重新选择城市')
+    localStorage.removeItem(cityKey)
+    city.value = product.value = store.value = null
+    choosing.value = !pending.value && !ticket.value
+    return
+  }
+  city.value = current
+  if (!product.value) return
+  const next = rows.find(p => p.id === product.value.id)
+  const reason = productChange(product.value, next)
+  if (reason) {
+    productAlert.value = reason + '，请关闭后重新选择'
+    store.value = null
+    variant.value = ''
+  }
+  if (next) product.value = next
+}, () => {
+  if (loading.value) failed.value = true
+  loading.value = false
+})
+watch(() => props.visible, visible => cityPoll.enable(visible))
+function load() {
   loading.value = true
   failed.value = false
-  products.value = []
-  product.value = store.value = null
-  try {
-    const list = await props.api('/city/cities')
-    if (current !== generation) return
-    cities.value = list.filter(active).sort(bySort)
-    city.value = cities.value.find(c => String(c.id) === String(id))
-    if (!city.value) {
-      localStorage.removeItem(cityKey)
-      choosing.value = !pending.value
-      return
-    }
-    const rows = await props.api('/city/products?city_id=' + city.value.id)
-    if (current !== generation) return
-    const unique = new Map()
-    for (const p of rows.filter(active).sort(bySort)) {
-      const stores = p.stores.filter(s => active(s) && String(s.city_id) === String(id))
-      if (stores.length) unique.set(p.id, { ...p, stores })
-    }
-    products.value = [...unique.values()]
-  } catch {
-    if (current === generation) failed.value = true
-  } finally {
-    if (current === generation) loading.value = false
-  }
+  cityPoll.refresh()
 }
 function selectCity(item) {
   city.value = item
@@ -111,9 +129,12 @@ function selectCity(item) {
   clearFilters()
   count.value = 10
   window.scrollTo(0, 0)
-  load(item.id)
+  products.value = []
+  product.value = store.value = null
+  load()
 }
 function openProduct(p) {
+  productAlert.value = ''
   failedPhotos.value.clear()
   product.value = p
   storeQuery.value = variant.value = ''
@@ -152,8 +173,8 @@ async function submit() {
       pending.value = null
       sessionStorage.removeItem(key)
       emit('notify', error.message + '，请重新确认')
-      clearFilters()
-      await load()
+      product.value = null
+      cityPoll.refresh()
     } else {
       product.value = null
       choosing.value = false
@@ -171,11 +192,12 @@ function updateTicket(order) {
 }
 onMounted(() => {
   window.scrollTo(0, 0)
-  load()
+  loading.value = true
+  cityPoll.enable(props.visible)
   window.addEventListener('scroll', scroll, { passive: true })
 })
 onUnmounted(() => {
-  generation++
+  cityPoll.dispose()
   window.removeEventListener('scroll', scroll)
 })
 </script>
@@ -253,7 +275,8 @@ onUnmounted(() => {
             <img v-for="url in asList(product.detail_images)" :key="url" :src="url" class="details" alt="商品详情">
           </div>
           <footer>
-            <div v-if="store">自提地点　<b>{{ store.name }}</b> · {{ store.address }}</div>
+            <div v-if="productAlert" role="alert">{{ productAlert }}</div>
+            <div v-else-if="store">自提地点　<b>{{ store.name }}</b> · {{ store.address }}</div>
             <button class="primary" :disabled="blocked" @click="purchase">
               {{ checkoutLabel }}
             </button>

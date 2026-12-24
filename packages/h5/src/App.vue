@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { catalogPoll, productChange } from './catalog.js'
 import CityShop from './CityShop.vue'
 import PickupTicket from './PickupTicket.vue'
 import QRCode from 'qrcode'
@@ -34,7 +35,7 @@ const categories = computed(() => [{ value: '', label: '全部' }, ...categoryOp
 const filteredProducts = computed(() => filterProducts(products.value, category.value, searchQuery.value))
 const visibleCount=ref(10)
 const visibleProducts=computed(()=>filteredProducts.value.slice(0,visibleCount.value))
-function loadMoreProducts(){visibleCount.value=Math.min(visibleCount.value+10,filteredProducts.value.length)}
+function loadMoreProducts(){if(visibleCount.value<filteredProducts.value.length)visibleCount.value+=10}
 function onShopScroll(){if(tab.value==='shop' && !selected.value && window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-300)loadMoreProducts()}
 watch([category,searchQuery],()=>{visibleCount.value=10})
 const params = new URLSearchParams(location.hash.split('?')[1] || location.search)
@@ -48,7 +49,33 @@ const withdrawalPreview=computed(()=>{const n=Number(withdrawal.value.amount);re
 const purchaseId = ref(secureId()), transferId = ref(secureId())
 async function api(path, opts = {}) { const response = await fetch('/api' + path, { ...opts, headers: { 'Content-Type': 'application/json', ...(token.value ? { Authorization: `Bearer ${token.value}` } : {}), ...opts.headers }, body: opts.body ? JSON.stringify(opts.body) : undefined }); const data = await response.json(); if (!response.ok) throw Object.assign(new Error(data.message || '操作失败'), {status: response.status}); return data.data ?? data }
 function notify(error) { message.value = error?.message || error; setTimeout(() => message.value = '', 3500) }
-async function refresh() { try { products.value = await api('/products'); if (token.value) { me.value = await api('/me'); [orders.value, addresses.value, transactions.value, team.value,earnings.value,withdrawals.value,alipayStatus.value] = await Promise.all(['/orders','/addresses','/transactions','/team','/team/earnings','/withdrawals','/account/alipay'].map(x => api(x))); unreadCount.value = (await api('/orders/unread-count')).count; await supportCount(); addressId.value = addresses.value[0]?.id || '' } } catch(e) { notify(e) } }
+const productAlert = ref('')
+function openProduct(p) {
+  selected.value = p
+  variant.value = ''
+  productAlert.value = productChange(p, p)
+}
+const shopPoll = catalogPoll(
+  signal => api('/products', { signal, cache: 'no-store' }),
+  rows => {
+    if (!Array.isArray(rows)) return
+    products.value = rows
+    if (!selected.value) return
+    const next = rows.find(p => p.id === selected.value.id)
+    const reason = productChange(selected.value, next)
+    if (reason) {
+      productAlert.value = reason + '，请关闭后重新选择'
+      variant.value = ''
+    }
+    if (next) selected.value = next
+  },
+  () => {}
+)
+watch(tab, value => shopPoll.enable(value === 'shop'))
+onMounted(() => shopPoll.enable(tab.value === 'shop'))
+onUnmounted(shopPoll.dispose)
+
+async function refresh() { try { if (token.value) { me.value = await api('/me'); [orders.value, addresses.value, transactions.value, team.value,earnings.value,withdrawals.value,alipayStatus.value] = await Promise.all(['/orders','/addresses','/transactions','/team','/team/earnings','/withdrawals','/account/alipay'].map(x => api(x))); unreadCount.value = (await api('/orders/unread-count')).count; await supportCount(); addressId.value = addresses.value[0]?.id || '' } } catch(e) { notify(e) } }
 async function refreshNotices() { if (!token.value) return; try { const [list, unread] = await Promise.all([api('/orders'), api('/orders/unread-count')]); orders.value = list; unreadCount.value = unread.count; await supportCount() } catch { /* 后台暂不可用时保留上次状态，下次重试 */ } }
 async function readNotice(order) { if (Number(order.notice_read)) return; try { await api('/orders/'+order.id+'/read',{method:'PUT'}); order.notice_read=1; unreadCount.value=(await api('/orders/unread-count')).count } catch(e) { notify(e) } }
 async function confirmReceipt(order) { if (busy.value || !window.confirm('确认已收到商品？')) return; busy.value=true; try { await api('/orders/'+order.id+'/confirm',{method:'PUT',body:{}}); await refreshNotices(); notify('已确认收货') } catch(e) { notify(e) } finally { busy.value=false } }
@@ -68,7 +95,32 @@ function onNativeBack(event){
 function openPurchaseAddress(){if(!token.value){pendingProduct.value=null;selected.value=null;tab.value='login';return}pendingProduct.value=selected.value;selected.value=null;openTab('addresses')}
 function returnFromAddress(){if(pendingProduct.value){selected.value=pendingProduct.value;pendingProduct.value=null;tab.value='shop'}else tab.value='profile'}
 async function saveAddress() { try { if(address.value.detail.length>500) throw new Error('收货地址不能超过 500 字'); await api('/addresses'+(address.value.id?'/'+address.value.id:''), {method:address.value.id?'PUT':'POST',body:address.value}); notify('地址已保存'); address.value={contact_name:'',contact_phone:'',province:'',city:'',district:'',detail:''}; await refresh(); if(pendingProduct.value)returnFromAddress() } catch(e) { notify(e) } }
-async function purchase() { if(busy.value)return; if(!addressId.value){openPurchaseAddress();notify('请先填写收货地址');return} busy.value=true; try { await api('/purchases',{method:'POST',body:{product_id:selected.value.id,address_id:Number(addressId.value),variant:variant.value,request_id:purchaseId.value}}); purchaseId.value=secureId(); selected.value=null; orderChannel.value=''; notify('购买成功'); await refresh(); tab.value='orders' } catch(e) { notify(e) } finally { busy.value=false } }
+async function purchase() {
+  if (busy.value || productAlert.value || !selected.value) return
+  const p = selected.value
+  if (options(p).length && !variant.value) return notify('请选择商品款式')
+  if(!addressId.value){openPurchaseAddress();notify('请先填写收货地址');return}
+  busy.value = true
+  try {
+    await api('/purchases', { method: 'POST', body: {
+      product_id: p.id, cost: p.cost, product_token: p.product_token,
+      address_id: Number(addressId.value), variant: variant.value, request_id: purchaseId.value
+    } })
+    purchaseId.value = secureId()
+    selected.value = null
+    orderChannel.value = ''
+    notify('购买成功')
+    await refresh()
+    tab.value = 'orders'
+  } catch (error) {
+    if (error.status === 400 || error.status === 409) {
+      if (selected.value?.id === p.id && /价格|库存|款式|下架|售罄|商品信息/.test(error.message))
+        productAlert.value = error.message + '，请关闭后重新选择'
+      shopPoll.refresh()
+    }
+    notify(error)
+  } finally { busy.value = false }
+}
 async function send() { if(busy.value)return; busy.value=true; try { await api('/transfer',{method:'POST',body:{...transfer.value,request_id:transferId.value}}); transferId.value=secureId(); transfer.value={phone:'',amount:'',password:''}; notify('转赠成功'); await refresh() } catch(e) { notify(e) } finally { busy.value=false } }
 async function openWithdrawal(){tab.value='withdrawal';try{[withdrawals.value,alipayStatus.value]=await Promise.all([api('/withdrawals'),api('/account/alipay')])}catch(e){notify(e)}}
 async function applyWithdrawal(){if(busy.value)return;if(!withdrawalPreview.value){notify('提现金额至少 50，且须为 50 的整数倍');return}const account=withdrawal.value.alipay_account.trim(), masked=account?'****'+account.slice(-4):alipayStatus.value.masked;if(!masked||!withdrawal.value.account_name.trim()){notify('请填写支付宝账号和收款人');return}if(!confirm(`确认提现 ${withdrawal.value.amount} 产品券，预计到账 ${withdrawalPreview.value.net} 元？\n收款人：${withdrawal.value.account_name}\n支付宝账号：${masked}`))return;busy.value=true;try{await api('/withdrawals',{method:'POST',body:{...withdrawal.value,request_id:withdrawalId.value}});withdrawalId.value=secureId();withdrawal.value={amount:'',account_name:'',alipay_account:'',password:''};await refresh();notify('提现申请已提交，等待审核')}catch(e){notify(e)}finally{busy.value=false}}
@@ -88,7 +140,7 @@ onUnmounted(() => {window.removeEventListener('scroll',onShopScroll);window.remo
     <main :class="{ 'shop-main': tab === 'shop' || tab === 'city' }">
       <CityShop v-if="tab==='city' || resumeCity" v-show="tab==='city'" ref="cityShop" :api="api" :me="me" :logged-in="!!token" :visible="tab==='city'"
         @refresh="refresh" @login="cityLogin" @purchased="cityPurchased" @notify="notify" @leave="openTab('shop')" />
-      <template v-if="tab === 'shop'"><section class="hero hero-reference" aria-label="品质生活 · 智慧商圈，发现身边的好物"><img src="./assets/storefront-reference.png" alt="" aria-hidden="true"></section><div class="product-search"><input v-model="searchQuery" type="search" placeholder="搜索商品名称" aria-label="搜索商品名称"><button v-if="searchQuery" @click="searchQuery=''" aria-label="清除搜索">×</button></div><div class="section-title"><div><h2>商圈精选</h2><p>用产品券兑换心仪好物</p></div><span>{{ filteredProducts.length }} 件商品</span></div><div class="category-list" aria-label="商品分类"><button v-for="item in categories" :key="item.value" :class="{active: category===item.value}" @click="category=item.value">{{ item.label }}</button></div><div class="grid"><article class="product" v-for="(p, index) in visibleProducts" :key="p.id" @click="selected=p; variant='' "><span v-if="index < 2" class="product-badge">🔥🔥🔥{{ index === 0 ? '秒杀' : '高佣' }}</span><img v-if="p.image" :src="p.image" :alt="p.name"><div v-else class="product-placeholder">✿</div><div class="product-body"><b>{{ p.name }}</b><p>{{ p.description || '精选品质好物' }}</p><strong>{{ p.cost }} <small>产品券</small></strong><div class="product-foot"><span>收益 {{ p.reward }} 券</span><span>库存 {{ p.stock }}</span></div></div></article></div><button v-if="visibleCount < filteredProducts.length" class="link load-more" @click="loadMoreProducts">加载更多商品</button><div v-if="!filteredProducts.length" class="empty">{{ searchQuery.trim() ? '没有找到相关商品' : '该分类暂无商品' }}</div></template>
+      <template v-if="tab === 'shop'"><section class="hero hero-reference" aria-label="品质生活 · 智慧商圈，发现身边的好物"><img src="./assets/storefront-reference.png" alt="" aria-hidden="true"></section><div class="product-search"><input v-model="searchQuery" type="search" placeholder="搜索商品名称" aria-label="搜索商品名称"><button v-if="searchQuery" @click="searchQuery=''" aria-label="清除搜索">×</button></div><div class="section-title"><div><h2>商圈精选</h2><p>用产品券兑换心仪好物</p></div><span>{{ filteredProducts.length }} 件商品</span></div><div class="category-list" aria-label="商品分类"><button v-for="item in categories" :key="item.value" :class="{active: category===item.value}" @click="category=item.value">{{ item.label }}</button></div><div class="grid"><article class="product" v-for="(p, index) in visibleProducts" :key="p.id" @click="openProduct(p)"><span v-if="index < 2" class="product-badge">🔥🔥🔥{{ index === 0 ? '秒杀' : '高佣' }}</span><img v-if="p.image" :src="p.image" :alt="p.name"><div v-else class="product-placeholder">✿</div><div class="product-body"><b>{{ p.name }}</b><p>{{ p.description || '精选品质好物' }}</p><strong>{{ p.cost }} <small>产品券</small></strong><div class="product-foot"><span>收益 {{ p.reward }} 券</span><span>库存 {{ p.stock }}</span></div></div></article></div><button v-if="visibleCount < filteredProducts.length" class="link load-more" @click="loadMoreProducts">加载更多商品</button><div v-if="!filteredProducts.length" class="empty">{{ searchQuery.trim() ? '没有找到相关商品' : '该分类暂无商品' }}</div></template>
       <template v-if="tab === 'login'"><section class="card form"><h2>{{ mode==='login'?'欢迎回来':'加入本地商圈' }}</h2><p> {{ mode==='login'?'登录后查看您的商圈':'使用推荐人的邀请码注册' }}</p><input v-model="form.phone" placeholder="手机号" type="tel"><input v-if="mode==='register'" v-model="form.username" placeholder="用户名"><input v-model="form.password" placeholder="密码" type="password"><input v-if="mode==='register'" v-model.trim="form.alipay_account" placeholder="支付宝账号"><input v-if="mode==='register'" v-model="form.invite_code" placeholder="商圈邀请码"><button class="primary" @click="login">{{ mode==='login'?'登录':'注册' }}</button><button v-if="nativeApp" class="link" @click="scanInvite">扫码填写邀请码</button><button class="link" @click="mode=mode==='login'?'register':'login'">{{ mode==='login'?'没有账号？立即注册':'已有账号？返回登录' }}</button></section></template>
       <template v-if="tab === 'team'"><section class="card team-hero"><small>我的智慧商圈</small><h2>{{ team.reduce((n,x)=>n+Number(x.count),0) }} <small>位成员</small></h2><p>已拓展 {{ team.length }} 个成员分组 · 我的复购 {{ me?.purchase_count ?? 0 }} 次</p><p>累计商圈收益 <b>{{ earnings.total_reward }} 产品券</b></p><button class="outline" @click="openWithdrawal">申请提现</button></section><section class="card"><h3>邀请新成员</h3><p>专属邀请码 <b>{{ me?.invite_code || '不可邀请' }}</b></p><img v-if="qr" class="qr" :src="qr" alt="商圈邀请二维码"><button v-if="qr" class="outline" @click="copyInvite">复制邀请链接</button><button v-if="qr && nativeApp" class="outline" @click="shareInvite">分享邀请</button><button v-if="nativeApp" class="outline" @click="scanInvite">扫描邀请码</button></section><section class="card"><h3>成员分组</h3><div v-for="row in team" :key="row.depth" class="list-row"><span>第 {{ row.depth }} 组</span><b>{{ row.count }} 人</b></div><p v-if="!team.length" class="muted">暂无成员</p></section></template>
       <template v-if="tab === 'orders'"><h2>我的订单</h2>
@@ -105,6 +157,6 @@ onUnmounted(() => {window.removeEventListener('scroll',onShopScroll);window.remo
       <template v-if="tab === 'addresses'"><section class="card form"><h2>收货地址</h2><div v-for="a in addresses" :key="a.id" class="address"><b>{{ a.contact_name }} {{ a.contact_phone }}</b><p>{{ a.province }} {{ a.city }} {{ a.district }} {{ a.detail }}</p><button class="link" @click="editAddress(a)">编辑</button><button class="link" @click="deleteAddress(a.id)">删除</button></div><h3>{{ address.id?'编辑地址':'新增默认地址' }}</h3><input v-model="address.contact_name" placeholder="收货人"><input v-model="address.contact_phone" placeholder="手机号"><input v-model="address.detail" placeholder="请输入完整收货地址"><button class="primary" @click="saveAddress">保存地址</button><button class="link" @click="returnFromAddress">返回</button></section></template>
       <template v-if="tab === 'records'"><section class="card"><h2>券明细</h2><div v-for="item in transactions" :key="item.id" class="list-row"><div><b>{{ item.description }}</b><p>{{ item.created_at?.slice(0,10) }}<template v-if="['reward','reward_reversal'].includes(item.type)"> · {{ (item.reward_wallet ?? (item.commission_used == null ? 'product' : 'commission')) === 'product' ? '产品券' : '佣金券' }}</template><template v-else-if="item.commission_used != null"> · 产品券 {{ (Number(item.order_cost)-Number(item.commission_used)).toFixed(2) }}，佣金券 {{ item.commission_used }}</template></p></div><strong>{{ item.amount }}</strong></div><p v-if="!transactions.length" class="muted">暂无记录</p><button class="link" @click="tab='profile'">返回</button></section></template>
     </main><nav class="bottom"><button @click="openTab('shop')" :class="{active:tab==='shop'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h18l-1.6-5H4.6L3 10Zm1 0v9h16v-9M8 19v-5h8v5"/></svg><small>商圈</small></button><button @click="openTab('city')" :class="{active:tab==='city'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg><small>同城</small></button><button @click="openTab('team')" :class="{active:tab==='team'}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19v-1a6 6 0 0 1 12 0v1H3ZM16 5a3 3 0 0 1 0 6m1 2a5 5 0 0 1 4 5v1h-3"/></svg><small>团队</small></button><button @click="openTab('orders')" :class="{active:tab==='orders'}"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M8 10h8M8 14h8M8 18h5"/></svg><i v-if="unreadCount" class="nav-dot" :aria-label="`${unreadCount}条未读到货提醒`"></i></span><small>订单</small></button><button @click="openTab('profile')" :class="{active:tab==='profile'}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 8 0 0 1 16 0v1H4Z"/></svg><small>我的</small></button></nav>
-    <div v-if="selected" class="overlay" @click.self="selected=null"><div class="sheet"><button class="close" @click="selected=null">×</button><img v-if="selected.image" class="detail-img" :src="selected.image"><h2>{{ selected.name }}</h2><p>{{ selected.description }}</p><h3>{{ selected.cost }} 产品券</h3><p>固定收益 {{ selected.reward }} 券 · 库存 {{ selected.stock }}</p><select v-if="options(selected).length" v-model="variant"><option value="">请选择款式</option><option v-for="o in options(selected)" :key="o.id" :value="o.id">{{ o.label }}</option></select><select v-model="addressId"><option value="">请选择收货地址</option><option v-for="a in addresses" :key="a.id" :value="a.id">{{ a.contact_name }} {{ [a.province,a.city,a.district,a.detail].filter(Boolean).join(' ') }}</option></select><button class="link" @click="openPurchaseAddress">{{ addresses.length ? '管理收货地址' : '填写收货地址' }}</button><button class="primary" :disabled="busy || Boolean(me?.is_root)" @click="token ? purchase() : (selected=null,tab='login')">{{ !token ? '登录后购买' : (me?.is_root ? '根账户不能购买' : '确认购买') }}</button><img v-for="url in detailImages(selected)" :key="url" class="detail-img" :src="url" alt="商品详情"></div></div>
+    <div v-if="selected" class="overlay" @click.self="selected=null"><div class="sheet"><button class="close" @click="selected=null">×</button><img v-if="selected.image" class="detail-img" :src="selected.image"><h2>{{ selected.name }}</h2><p>{{ selected.description }}</p><h3>{{ selected.cost }} 产品券</h3><p>固定收益 {{ selected.reward }} 券 · 库存 {{ selected.stock }}</p><select v-if="options(selected).length" v-model="variant"><option value="">请选择款式</option><option v-for="o in options(selected)" :key="o.id" :value="o.id">{{ o.label }}</option></select><select v-model="addressId"><option value="">请选择收货地址</option><option v-for="a in addresses" :key="a.id" :value="a.id">{{ a.contact_name }} {{ [a.province,a.city,a.district,a.detail].filter(Boolean).join(' ') }}</option></select><button class="link" @click="openPurchaseAddress">{{ addresses.length ? '管理收货地址' : '填写收货地址' }}</button><p v-if="productAlert" role="alert">{{ productAlert }}</p><button class="primary" :disabled="busy || !!productAlert || Boolean(me?.is_root)" @click="token ? purchase() : (selected=null,tab='login')">{{ !token ? '登录后购买' : (me?.is_root ? '根账户不能购买' : '确认购买') }}</button><img v-for="url in detailImages(selected)" :key="url" class="detail-img" :src="url" alt="商品详情"></div></div>
   </div>
 </template>

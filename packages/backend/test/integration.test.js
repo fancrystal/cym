@@ -83,6 +83,10 @@ test('MySQL 注册、充值、购买、重复请求及转赠保持账目一致',
   assert.equal(await status('/purchases',childToken,'POST',payload),400)
   await db.query('UPDATE products SET stock=2 WHERE id=?',[product])
   await db.query('UPDATE products SET reward=0,cost=1,stock=3 WHERE id=?',[product])
+  const original = edited.find(item => item.id === product)
+  assert.ok(original.product_token)
+  assert.equal(await status('/purchases',childToken,'POST',{...payload,cost:original.cost}),409)
+  assert.equal(await status('/purchases',childToken,'POST',{...payload,product_token:original.product_token}),409)
   const zeroPayload={...payload,request_id:crypto.randomUUID()}
   const [zero,zeroRetry]=await Promise.all([call('/purchases',zeroPayload,childToken),call('/purchases',zeroPayload,childToken)])
   assert.equal(zero.id,zeroRetry.id)
@@ -91,7 +95,11 @@ test('MySQL 注册、充值、购买、重复请求及转赠保持账目一致',
   assert.equal(zeroOrder.purchase_sequence,0); assert.equal(zeroOrder.reward,'0.00'); assert.equal(zeroBuyer.purchase_count,0); assert.equal(zeroBuyer.balance,'99.00')
   await db.query('DELETE FROM coupon_transactions WHERE order_id=?',[zero.id]); await db.query('DELETE FROM orders WHERE id=?',[zero.id])
   await db.query('UPDATE users SET balance=100 WHERE id=?',[child]); await db.query('UPDATE products SET reward=30,cost=69.80,stock=2 WHERE id=?',[product])
-  const [a,b]=await Promise.all([call('/purchases',payload,childToken), call('/purchases',payload,childToken)]); assert.equal(a.id,b.id)
+  const current = (await call('/products',null,childToken,'GET')).find(item=>item.id===product)
+  const checked = {...payload,cost:current.cost,product_token:current.product_token}
+  const [a,b]=await Promise.all([call('/purchases',checked,childToken), call('/purchases',checked,childToken)]); assert.equal(a.id,b.id)
+  // Stock has changed. Both old and new request shapes must replay before validation.
+  assert.equal((await call('/purchases',payload,childToken)).id,a.id)
   assert.equal(await status(`/admin/products/${product}`,admin.token,'DELETE'),409)
   const [[normalOrder]]=await db.query('SELECT purchase_sequence FROM orders WHERE id=?',[a.id]); assert.equal(normalOrder.purchase_sequence,1)
   assert.equal((await call('/orders',null,childToken,'GET')).find(order=>order.id===a.id).product_image,'/api/uploads/test-image.png')

@@ -1,3 +1,4 @@
+import { checkProduct } from './commerce/product-check.js'
 import { cityRoutes, pickupSnapshot, cityAmount, insertOrder } from './commerce/city.js'
 import { listAdminUsers } from './admin-users.js'
 import express from 'express'
@@ -220,6 +221,7 @@ export function routes(db, secret, uploadDir) {
     const variant = req.body.variant || ''
     if (!Number.isSafeInteger(productId) || productId < 1 || typeof variant !== 'string') throw fail('请选择有效商品及款式')
     if (cityRequest && (req.body.address_id != null || req.body.address != null)) throw fail('同城商品仅限自提')
+    // Snapshot checks apply only to new orders. Keep the original replay identity.
     const fp = fingerprint(cityRequest
       ? ['city', productId, Number(req.body.city_id), Number(req.body.store_id), variant, cityAmount(req.body.cost)]
       : [productId, addressId, variant])
@@ -236,10 +238,10 @@ export function routes(db, secret, uploadDir) {
       if (!product || !product.active) throw fail('商品已下架，请刷新后重新选择', cityRequest ? 409 : 400)
       const city = product.channel === 'city'
       if (city !== cityRequest) throw fail('请按商品渠道选择自提门店或收货地址')
+      const option = checkProduct(product, req.body)
       let snapshot, address
       if (city) snapshot = await pickupSnapshot(c, product, req.body)
       else {
-        if (product.stock < 1) throw fail('商品不可购买或库存不足')
         if (!Number.isSafeInteger(addressId) || addressId < 1) throw fail('请选择商品和地址')
         const [[row]] = await c.query('SELECT contact_name,contact_phone,province,city,district,detail FROM addresses WHERE id = ? AND user_id = ?', [addressId, buyer.id])
         if (!row) throw fail('请选择有效收货地址')
@@ -247,8 +249,6 @@ export function routes(db, secret, uploadDir) {
       }
       const [[spentRow]]=await c.query("SELECT COALESCE(SUM(cost),0) total FROM orders WHERE user_id=? AND status <> 'cancelled'",[buyer.id])
       let allocation;try{allocation=planPurchase({product:toCents(buyer.balance),commission:toCents(buyer.commission_balance),cost:toCents(product.cost)})}catch(e){throw fail(e.message)}
-      const options = typeof product.options === 'string' ? JSON.parse(product.options) : (product.options || [])
-      const option = options.find(x => x.id === req.body.variant); if ((options.length || (city && variant)) && !option) throw fail('请选择商品款式')
       const [[root]] = await c.query("SELECT id,purchase_count FROM users WHERE is_root = 1 AND status = 'active' LIMIT 1 FOR UPDATE"); if (!root) throw fail('系统根账户未配置')
       const countsPurchase = toCents(product.reward) > 0
       const sequence = countsPurchase ? buyer.purchase_count + 1 : 0
