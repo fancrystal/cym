@@ -89,8 +89,8 @@ export function routes(db, secret, uploadDir) {
   r.post('/auth/register', wrap(async (req, res) => {
     const { phone, username, password, invite_code, alipay_account } = req.body
     if (!phoneValid(phone) || !/^[\w\u4e00-\u9fa5]{2,20}$/.test(username || '') || typeof password !== 'string' || password.length < 6 || password.length > 64) throw fail('请填写有效的手机号、用户名和密码')
-    if(!alipayValid(alipay_account))throw fail('请填写有效的支付宝账号')
-    const alipayEncrypted=encryptBankAccount(alipay_account.trim(),process.env.WITHDRAWAL_ENCRYPTION_KEY)
+    if(alipay_account && !alipayValid(alipay_account))throw fail('请填写有效的支付宝账号')
+    const alipayEncrypted=alipay_account ? encryptBankAccount(alipay_account.trim(),process.env.WITHDRAWAL_ENCRYPTION_KEY) : null
     const hash = await bcrypt.hash(password, 10)
     const id = await transaction(async c => {
       const [[parent]] = await c.query("SELECT id FROM users WHERE invite_code = ? AND is_root = 0 AND status = 'active' FOR UPDATE", [String(invite_code || '').toUpperCase()])
@@ -121,6 +121,16 @@ export function routes(db, secret, uploadDir) {
       if (username !== undefined) await c.query('UPDATE users SET username=? WHERE id=?', [username, req.identity.id])
     })
     res.json({ ok: true })
+  }))
+  r.put('/account/alipay',user,wrap(async(req,res)=>{
+    const {alipay_account,password}=req.body
+    if(!alipayValid(alipay_account))throw fail('请填写有效的支付宝账号')
+    await transaction(async c=>{
+      const [[row]]=await c.query("SELECT password_hash FROM users WHERE id=? AND status='active' FOR UPDATE",[req.identity.id])
+      if(!row || !await bcrypt.compare(String(password||''),row.password_hash))throw fail('登录密码错误')
+      await c.query('UPDATE users SET alipay_account=? WHERE id=?',[encryptBankAccount(alipay_account.trim(),process.env.WITHDRAWAL_ENCRYPTION_KEY),req.identity.id])
+    })
+    res.set('Cache-Control','no-store').json({ok:true})
   }))
   r.get('/account/alipay',user,wrap(async(req,res)=>{res.set('Cache-Control','no-store');const [[row]]=await db.query('SELECT alipay_account FROM users WHERE id=?',[req.identity.id]);const account=row?.alipay_account?decryptBankAccount(row.alipay_account,process.env.WITHDRAWAL_ENCRYPTION_KEY):'';res.json({data:{masked:account?'****'+account.slice(-4):''}})}))
   r.get('/addresses', user, wrap(async (req, res) => { const [data] = await db.query('SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC', [req.identity.id]); res.json({ data }) }))

@@ -26,6 +26,6 @@ export function createApp({ db, secret, uploadDir = process.env.UPLOAD_DIR || pa
     try { if (req.identity.role !== 'user') return res.status(403).json({ message: '无权限' }); const [[data]] = await db.query("SELECT u.id,u.phone,u.username,u.invite_code,u.is_root,u.balance,u.commission_balance,u.purchase_count,(SELECT COALESCE(SUM(o.cost-COALESCE(o.commission_used,0)),0) FROM orders o WHERE o.user_id=u.id AND o.status <> 'cancelled') product_spent FROM users u WHERE u.id = ? AND u.status = ?", [req.identity.id, 'active']); if (!data) return res.status(401).json({ message: '账户不可用' }); data.commission_unlocked = true; res.json({ data }) } catch (error) { next(error) }
   })
   app.use('/api', routes(db, secret, uploadDir))
-  app.use((error, _req, res, _next) => { const status = error.status || (error.code === 'ER_DUP_ENTRY' ? 409 : 500); if (status === 500) console.error('API error:', error.code || error.name); res.status(status).json({ message: status === 500 ? '系统暂时不可用' : (error.code === 'ER_DUP_ENTRY' ? '手机号、用户名或请求已存在' : error.message) }) })
+  app.use((error, _req, res, _next) => { const status = error.status || (error.code === 'ER_DUP_ENTRY' ? 409 : 500); if (status === 500) console.error('API error:', error.code || error.name); res.status(status).json({ message: status === 500 ? '系统暂时不可用' : (error.code === 'ER_DUP_ENTRY' ? (/['`.]phone['`]/.test(String(error.sqlMessage||'')) ? '手机号已注册' : '数据已存在，请检查后重试') : error.message) }) })
   return app
 }

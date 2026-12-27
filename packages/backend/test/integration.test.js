@@ -10,7 +10,7 @@ process.env.WITHDRAWAL_ENCRYPTION_KEY ||= '11'.repeat(32)
 
 test('MySQL 注册、充值、购买、重复请求及转赠保持账目一致', { skip: process.env.CYM_INTEGRATION !== '1' }, async t => {
   const db = createPool(), suffix = String(Date.now()).slice(-8), firstPhone = `19${suffix}1`, childPhone = `19${suffix}2`, invite = crypto.randomBytes(6).toString('hex').toUpperCase()
-  let first, child, product
+  let first, child, product, sameName
   const productName = `测试商品_${suffix}`
   const server = createApp({ db, secret: process.env.JWT_SECRET }).listen(0, '127.0.0.1')
   await new Promise(resolve => server.once('listening', resolve))
@@ -24,6 +24,7 @@ test('MySQL 注册、充值、购买、重复请求及转赠保持账目一致',
       await db.query('DELETE FROM addresses WHERE user_id IN (?,?)', [first, child])
       await db.query('DELETE FROM users WHERE id=?', [child])
     }
+    if (sameName) await db.query('DELETE FROM users WHERE id=?', [sameName])
     if (first) await db.query('DELETE FROM users WHERE id=?', [first])
     if (product) await db.query('DELETE FROM products WHERE id=?', [product])
     else await db.query('DELETE FROM products WHERE name=?', [productName])
@@ -36,10 +37,27 @@ test('MySQL 注册、充值、购买、重复请求及转赠保持账目一致',
     const json = await response.json(); assert.equal(response.status, 200, JSON.stringify(json)); return json.data ?? json
   }
   const [created] = await db.query('INSERT INTO users (phone,username,password_hash,invite_code,purchase_count) VALUES (?,?,?,?,1)', [firstPhone,`test_${suffix}`,await bcrypt.hash('testpass',10),invite]); first=created.insertId
-  const registered = await call('/auth/register',{phone:childPhone,username:`child_${suffix}`,password:'testpass',invite_code:invite,alipay_account:'test@example.com'}); const childToken=registered.token
+  const registered = await call('/auth/register',{phone:childPhone,username:`child_${suffix}`,password:'testpass',invite_code:invite}); const childToken=registered.token
   const [[found]] = await db.query('SELECT id,parent_id FROM users WHERE phone=?',[childPhone]); child=found.id; assert.equal(found.parent_id,first)
-  const admin = await call('/admin/login',{username:process.env.ADMIN_USERNAME || 'admin',password:process.env.ADMIN_PASSWORD})
   const status = async (path, token, method='GET', body) => (await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {method,headers:{'content-type':'application/json',...(token ? {authorization:`Bearer ${token}`} : {})},...(body ? {body:JSON.stringify(body)} : {})})).status
+  const samePhone=`19${suffix}3`
+  const duplicateName = await call('/auth/register',{phone:samePhone,username:`child_${suffix}`,password:'testpass',invite_code:invite})
+  sameName=jwt.verify(duplicateName.token,process.env.JWT_SECRET).id
+  const duplicate=await fetch(`http://127.0.0.1:${server.address().port}/api/auth/register`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({phone:childPhone,username:'different',password:'testpass',invite_code:invite})})
+  assert.equal(duplicate.status,409)
+  assert.match((await duplicate.json()).message,/手机号/)
+  let [account]=await db.query('SELECT alipay_account FROM users WHERE id=?',[sameName])
+  assert.equal(account[0].alipay_account,null)
+  assert.equal(await status('/account/alipay',childToken,'PUT',{alipay_account:'new@example.com',password:'wrong'}),400)
+  assert.equal(await status('/account/alipay',childToken,'PUT',{alipay_account:'new@example.com',password:'testpass'}),200)
+  const masked=await call('/account/alipay',null,childToken,'GET')
+  assert.equal(masked.masked,'****.com')
+  ;[account]=await db.query('SELECT alipay_account FROM users WHERE id=?',[child])
+  assert.ok(!account[0].alipay_account.includes('new@example.com'))
+
+
+  const admin = await call('/admin/login',{username:process.env.ADMIN_USERNAME || 'admin',password:process.env.ADMIN_PASSWORD})
+
   assert.equal(await status('/admin/users',childToken),403)
   assert.equal(await status('/orders',admin.token),403)
   assert.equal(await status('/orders',null),401)

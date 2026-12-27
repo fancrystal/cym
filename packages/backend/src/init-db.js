@@ -8,6 +8,11 @@ try {
   await connection.query('SET SESSION lock_wait_timeout=10')
   const schema = await readFile(new URL('../schema.sql', import.meta.url), 'utf8')
   await connection.query(schema)
+  const [usernameIndexes] = await connection.query("SELECT INDEX_NAME FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='users' GROUP BY INDEX_NAME HAVING MIN(NON_UNIQUE)=0 AND COUNT(*)=1 AND MAX(COLUMN_NAME)='username'")
+  for (const {INDEX_NAME} of usernameIndexes) {
+    if (!/^[A-Za-z0-9_]+$/.test(INDEX_NAME)) throw new Error('invalid index name')
+    await connection.query('ALTER TABLE users DROP INDEX `' + INDEX_NAME + '`')
+  }
   const [[categoryColumn]] = await connection.query("SELECT COUNT(*) AS count FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'products' AND COLUMN_NAME = 'category'")
   if (!categoryColumn.count) await connection.query("ALTER TABLE products ADD COLUMN category VARCHAR(40) NOT NULL DEFAULT '未分类' AFTER name")
   const [[sortColumn]]=await connection.query("SELECT COUNT(*) AS count FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='products' AND COLUMN_NAME='sort_order'")
