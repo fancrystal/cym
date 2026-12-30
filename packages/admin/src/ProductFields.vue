@@ -32,6 +32,15 @@ function addOption(){edit.value.options.push({id:crypto.randomUUID(),label:''})}
 <label>收益产品券<input v-model="edit.reward" type="number" step="0.01"></label>
 <label v-if="city">排序<input v-model="edit.sort_order" type="number" min="0" required></label>
 <label v-else>库存<input v-model="edit.stock" type="number"></label>
-</div><div class="option-field"><span>商品款式（可选）</span><div v-for="(option,index) in edit.options" :key="option.id" class="option-row"><input v-model="option.label" maxlength="100" placeholder="例如：红色 / 大号"><button type="button" class="outline" @click="edit.options.splice(index,1)">删除</button></div><button type="button" class="outline" @click="addOption">＋ 添加款式</button></div><div class="image-field"><span>商品详情图片（最多 9 张，每张不超过 5MB）</span><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple :disabled="uploading" @change="uploadImages($event)"><div v-for="(url,index) in edit.detail_images" :key="index" class="image-preview"><img :src="url" :alt="`详情图片 ${index+1}`"><button type="button" class="outline" @click="edit.detail_images.splice(index,1)">删除</button></div></div><label><input v-model="edit.active" type="checkbox"> 上架</label>
+</div><div class="option-field"><span>商品款式（可选）</span><div v-for="(option,index) in edit.options" :key="option.id" class="option-row"><input v-model="option.label" maxlength="100" placeholder="例如：红色 / 大号"><button type="button" class="outline" @click="edit.options.splice(index,1)">删除</button></div><button type="button" class="outline" @click="addOption">＋ 添加款式</button></div><div class="image-field"><span>商品详情图片（最多 9 张，每张不超过 5MB）</span><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple :disabled="uploading" @change="uploadImages($event)"><div v-for="(url,index) in edit.detail_images" :key="index" class="image-preview"><img :src="url" :alt="`详情图片 ${index+1}`"><button type="button" class="outline" @click="edit.detail_images.splice(index,1)">删除</button></div></div>
+<div class="listing">
+  <span>保存后{{ edit.active ? '上架' : '下架' }}</span>
+  <button type="button" class="outline" @click="edit.active = !edit.active">{{ edit.active ? '下架' : '上架' }}</button>
+</div>
 
 </template>
+
+<style scoped>
+.listing { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
+.listing button { min-height:40px; min-width:80px }
+</style>

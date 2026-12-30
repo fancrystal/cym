@@ -62,6 +62,7 @@ function productFields(p={}){
     options:array(p.options).map(o=>({...o})),detail_images:[...array(p.detail_images)]}
 }
 function open(kind,row={}){
+  if(busy.value||loading.value)return
   dialog.value=kind
   form.value={sort_order:0,city_id:city.value,...row,active:Boolean(row.active??true),hot:Boolean(row.hot)}
   error.value=source.value=pickCategory.value=search.value=''
@@ -132,6 +133,16 @@ const summary=computed(()=>{
 const storeNames=ids=>stores.value.filter(s=>ids.includes(s.id)).map(s=>cityMap.value.get(s.city_id)?.name+' / '+s.name).join('、')
 function persist(kind,body){
   return props.api('/admin/city/'+kind+(body.id?'/'+body.id:''),{method:body.id?'PUT':'POST',body})
+}
+async function toggleProduct(p){
+  if(busy.value||loading.value||dialog.value)return
+  busy.value=true
+  const active=!p.active
+  try{
+    await props.api('/admin/city/products/'+p.id,{method:'PUT',body:{active,version:p.version}})
+    props.notice(active?'商品已上架':'商品已下架')
+  }catch(e){props.notice(e)}
+  finally{await load();busy.value=false}
 }
 async function save(){
   if(busy.value||uploading.value||dialog.value==='normal')return
@@ -233,6 +244,7 @@ async function save(){
           </span>
         </label>
         <div class="actions">
+          <button type="button" class="outline" :disabled="busy||loading" @click="toggleProduct(p)">{{ p.active ? '下架' : '上架' }}</button>
           <button class="outline" @click="open('products',p)">编辑</button>
           <button class="outline" @click="open('scope',p)">配置门店</button>
         </div>

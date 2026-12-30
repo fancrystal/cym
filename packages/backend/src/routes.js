@@ -1,3 +1,4 @@
+import { productActive, updateNormalProduct } from './commerce/products.js'
 import { checkProduct } from './commerce/product-check.js'
 import { cityRoutes, pickupSnapshot, cityAmount, insertOrder } from './commerce/city.js'
 import { listAdminUsers } from './admin-users.js'
@@ -338,13 +339,19 @@ export function routes(db, secret, uploadDir) {
     const b = req.body; required(b.name, '请输入商品名称'); const cost = fromCents(toCents(b.cost)), reward = fromCents(toCents(b.reward)); const stock = Number(b.stock)
     const {options,images}=productLists(b)
     if (!Number.isSafeInteger(stock) || stock < 0) throw fail('库存无效')
-    await transaction(async c=>{await c.query("SELECT id FROM products WHERE channel='normal' ORDER BY id FOR UPDATE");await c.query("UPDATE products SET sort_order=sort_order+1 WHERE channel='normal'");await c.query('INSERT INTO products (name,category,description,image,cost,reward,stock,active,options,detail_images) VALUES (?,?,?,?,?,?,?,?,?,?)', [b.name, productCategory(b.category), b.description || '', b.image || '', cost, reward, stock, b.active === false ? 0 : 1, JSON.stringify(options), JSON.stringify(images)])}); res.json({ ok: true })
+    await transaction(async c=>{await c.query("SELECT id FROM products WHERE channel='normal' ORDER BY id FOR UPDATE");await c.query("UPDATE products SET sort_order=sort_order+1 WHERE channel='normal'");await c.query('INSERT INTO products (name,category,description,image,cost,reward,stock,active,options,detail_images) VALUES (?,?,?,?,?,?,?,?,?,?)', [b.name, productCategory(b.category), b.description || '', b.image || '', cost, reward, stock, productActive(b.active === undefined ? true : b.active), JSON.stringify(options), JSON.stringify(images)])}); res.json({ ok: true })
   }))
   r.put('/admin/products/:id', admin, wrap(async (req, res) => {
     const b = req.body; required(b.name, '请输入商品名称'); const cost = fromCents(toCents(b.cost)), reward = fromCents(toCents(b.reward)); const stock = Number(b.stock); if (!Number.isSafeInteger(stock) || stock < 0) throw fail('库存无效')
     const {options,images}=productLists(b)
-    const [updated] = await db.query("UPDATE products SET name=?,category=?,description=?,image=?,cost=?,reward=?,stock=?,active=?,options=?,detail_images=? WHERE channel='normal' AND id=?", [b.name,productCategory(b.category),b.description || '',b.image || '',cost,reward,stock,b.active ? 1 : 0,JSON.stringify(options),JSON.stringify(images),req.params.id])
-    if (!updated.affectedRows) throw fail('商品不存在', 404)
+    await transaction(c => updateNormalProduct(c, req.params.id, b, {
+      name: b.name, category: productCategory(b.category), description: b.description || '',
+      image: b.image || '', cost, reward, stock, options: JSON.stringify(options), detail_images: JSON.stringify(images)
+    }))
+    res.json({ ok: true })
+  }))
+  r.put('/admin/products/:id/active', admin, wrap(async (req, res) => {
+    await transaction(c => updateNormalProduct(c, req.params.id, req.body))
     res.json({ ok: true })
   }))
   r.put('/admin/products/:id/out-of-stock', admin, wrap(async (req,res)=>{const [result]=await db.query("UPDATE products SET stock=0 WHERE channel='normal' AND id=?",[req.params.id]);if(!result.affectedRows)throw fail('商品不存在',404);res.json({ok:true})}))

@@ -127,12 +127,23 @@ async function saveLocation(c, table, key, body) {
   return { id: key, ...data }
 }
 
+async function requireSellingStore(c, key) {
+  const [[store]] = await c.query(`SELECT s.id ${available} AND p.id=? LIMIT 1 FOR UPDATE`, [key])
+  if (!store) throw fail('上架前请至少选择一家有效营业门店')
+}
+
 async function saveProduct(c, key, body, productLists, productCategory) {
   let current = {}
   if (key) {
     const [[row]] = await c.query("SELECT * FROM products WHERE id=? AND channel='city' FOR UPDATE", [key])
     if (!row) throw fail('同城商品不存在', 404)
     if (body.version !== row.version) throw conflict()
+    if (Object.hasOwn(body, 'active') && Object.keys(body).every(k => k === 'version' || k === 'active')) {
+      const active = flag(body.active)
+      await c.query("UPDATE products SET active=?,version=version+1 WHERE id=? AND channel='city'", [active, key])
+      if (active && !row.active) await requireSellingStore(c, key)
+      return { id: key, version: row.version + 1 }
+    }
     const [links] = await c.query('SELECT store_id FROM city_product_stores WHERE product_id=?', [key])
     current = { ...row, store_ids: links.map(x => x.store_id) }
   }
@@ -141,7 +152,7 @@ async function saveProduct(c, key, body, productLists, productCategory) {
   if (!['selected', 'all'].includes(scope)) throw fail('销售范围无效')
   if (key && scope !== current.scope && !body.store_ids) throw fail('切换范围时请重新确认门店')
   const storeIds = ids(b.store_ids ?? [])
-  const active = flag(b.active ?? false)
+  const active = flag(b.active === undefined ? false : b.active)
   if (storeIds.length) {
     const [stores] = await c.query('SELECT id FROM city_stores WHERE id IN (?) FOR UPDATE', [storeIds])
     if (stores.length !== storeIds.length) throw fail('门店不存在')
@@ -161,10 +172,7 @@ async function saveProduct(c, key, body, productLists, productCategory) {
   } else key = (await c.query('INSERT INTO products SET ?', [fields]))[0].insertId
   if (storeIds.length) await c.query('INSERT INTO city_product_stores (product_id,store_id) VALUES ?', [storeIds.map(s => [key, s])])
   // 已上架商品允许最后一家门店停售，保留配置以便恢复。
-  if (active && !current.active) {
-    const [[store]] = await c.query(`SELECT s.id ${available} AND p.id=? LIMIT 1 FOR UPDATE`, [key])
-    if (!store) throw fail('上架前请至少选择一家有效营业门店')
-  }
+  if (active && !current.active) await requireSellingStore(c, key)
   return { id: key, version: fields.version }
 }
 
