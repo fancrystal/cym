@@ -54,6 +54,12 @@ export function routes(db, secret, uploadDir) {
   r.post('/support/messages', user, wrap(async (req,res) => { await db.query("INSERT INTO support_messages (user_id,sender,content) VALUES (?,'user',?)",[req.identity.id,supportContent(req.body.content)]); res.json({ok:true}) }))
   r.get('/admin/support', admin, wrap(async (_req,res) => { const [data]=await db.query("SELECT u.id,u.username,u.phone,MAX(m.id) last_id, SUM(m.sender='user' AND m.id > COALESCE((SELECT MAX(r.id) FROM support_messages r WHERE r.user_id=u.id AND r.sender='admin'),0)) pending FROM users u JOIN support_messages m ON m.user_id=u.id GROUP BY u.id,u.username,u.phone ORDER BY last_id DESC LIMIT 500"); res.json({data}) }))
   r.get('/admin/support/:id', admin, wrap(async (req,res) => { const [data]=await db.query('SELECT id,sender,content,created_at FROM support_messages WHERE user_id=? ORDER BY id DESC LIMIT 500',[req.params.id]); res.json({data:data.reverse()}) }))
+  r.delete('/admin/support/:id', admin, wrap(async (req,res) => {
+    const id=Number(req.params.id), last=Number(req.body?.last_id)
+    if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(last)||last<1)throw fail('用户或留言编号无效')
+    const [result]=await db.query('DELETE FROM support_messages WHERE user_id=? AND id<=?',[id,last])
+    res.json({data:{deleted:result.affectedRows}})
+  }))
   r.post('/admin/support/:id', admin, wrap(async (req,res) => { const content=supportContent(req.body.content); const [[row]]=await db.query('SELECT id FROM users WHERE id=?',[req.params.id]); if(!row) throw fail('用户不存在',404); await db.query("INSERT INTO support_messages (user_id,sender,content) VALUES (?,'admin',?)",[row.id,content]); res.json({ok:true}) }))
   r.post('/admin/uploads', admin, express.raw({ type: ['image/jpeg','image/png','image/webp','image/gif'], limit: '5mb' }), wrap(async (req, res) => {
     const b = req.body

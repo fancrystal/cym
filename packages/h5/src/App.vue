@@ -27,7 +27,23 @@ async function cityPurchased(id) {
 }
 const supportUnread=ref(0), supportMessages=ref([]), supportText=ref('')
 async function supportCount(){if(token.value) supportUnread.value=(await api('/support/unread-count')).count}
-async function openSupport(){tab.value='support';try{supportMessages.value=await api('/support/messages');const last=supportMessages.value.at(-1);if(last)await api('/support/read',{method:'PUT',body:{last_id:last.id}});await supportCount()}catch(e){notify(e)}}
+let supportRequest=0,supportTimer
+async function refreshSupport(silent=false){
+  if(tab.value!=='support'||document.hidden||!token.value)return
+  const serial=++supportRequest, session=token.value
+  try{
+    const rows=await api('/support/messages')
+    if(serial!==supportRequest||tab.value!=='support'||session!==token.value||document.hidden)return
+    supportMessages.value=rows
+    const last=rows.at(-1);if(last)await api('/support/read',{method:'PUT',body:{last_id:last.id}})
+    if(serial===supportRequest&&tab.value==='support'&&session===token.value)await supportCount()
+  }catch(e){if(!silent&&serial===supportRequest)notify(e)}
+}
+async function openSupport(){tab.value='support';await refreshSupport()}
+function supportVisible(){if(!document.hidden&&tab.value==='support')refreshSupport(true);else supportRequest++}
+watch(tab,()=>{supportRequest++;if(tab.value==='support')refreshSupport(true)})
+onMounted(()=>{document.addEventListener('visibilitychange',supportVisible);supportTimer=setInterval(()=>refreshSupport(true),10000)})
+onUnmounted(()=>{supportRequest++;clearInterval(supportTimer);document.removeEventListener('visibilitychange',supportVisible)})
 async function sendSupport(){if(busy.value)return;busy.value=true;try{await api('/support/messages',{method:'POST',body:{content:supportText.value}});supportText.value='';await openSupport()}catch(e){notify(e)}finally{busy.value=false}}
 const category = ref('')
 const searchQuery = ref('')
