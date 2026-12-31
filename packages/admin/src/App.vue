@@ -1,28 +1,25 @@
 <style scoped>
 .user-pages { position: sticky; top: 0; background: white; flex-wrap: wrap; gap: 6px; }
 .user-pages button:disabled { opacity: .5; cursor: default; }
+.support-list button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.support-list strong { color: #b53821; white-space: nowrap; }
 </style>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { reactive, ref, onMounted, onUnmounted } from 'vue'
+import { createSupportInbox } from './supportInbox.js'
 import HelpCenter from './HelpCenter.vue'
 import CityAdmin from './CityAdmin.vue'
 import ProductFields from './ProductFields.vue'
 import ProofThumb from '../../h5/src/ProofThumb.vue'
 import { categoryName } from '../../shared/categories.js'
 const token=ref(localStorage.getItem('cym-admin-token')||''), tab=ref('overview'), menu=ref(false), login=ref({username:'',password:''}), users=ref([]),products=ref([]),orders=ref([]),overview=ref({}), message=ref(''), edit=ref(null)
-const supportUsers=ref([]), supportUser=ref(null), supportMessages=ref([]), supportReply=ref(''), supportBusy=ref(false)
-async function loadSupport(){try{supportUsers.value=await api('/admin/support')}catch(e){notice(e)}}
-async function selectSupport(u){supportUser.value=u;supportMessages.value=[];try{const rows=await api('/admin/support/'+u.id);if(supportUser.value?.id===u.id)supportMessages.value=rows}catch(e){notice(e)}}
-async function clearSupport(){
-  if(supportBusy.value||!supportUser.value||!supportMessages.value.length)return
-  const user=supportUser.value,last=supportMessages.value.at(-1).id
-  if(!confirm('确定清理该用户当前全部留言？清理后用户端也无法查看，操作无法撤销。'))return
-  supportBusy.value=true
-  try{const result=await api('/admin/support/'+user.id,{method:'DELETE',body:{last_id:last}});if(supportUser.value?.id===user.id)await selectSupport(user);await loadSupport();notice('已清理 '+result.deleted+' 条留言')}
-  catch(e){notice(e)}finally{supportBusy.value=false}
-}
-async function replySupport(){if(supportBusy.value||!supportUser.value)return;supportBusy.value=true;try{await api('/admin/support/'+supportUser.value.id,{method:'POST',body:{content:supportReply.value}});supportReply.value='';await selectSupport(supportUser.value);await loadSupport()}catch(e){notice(e)}finally{supportBusy.value=false}}
+const inbox = reactive(createSupportInbox((...args) => api(...args), error => notice(error)))
+const loadSupport = () => inbox.load()
+let supportPollTimer
+function updateSupportOnVisible(){if(!document.hidden && token.value && tab.value==='support')inbox.load(true)}
+onMounted(()=>{document.addEventListener('visibilitychange',updateSupportOnVisible);supportPollTimer=setInterval(updateSupportOnVisible,10000)})
+onUnmounted(()=>{clearInterval(supportPollTimer);document.removeEventListener('visibilitychange',updateSupportOnVisible)})
 const cityAdmin=ref(null), orderCatalog=ref({cities:[],stores:[]})
 const orderFilters=ref({channel:'',city_id:'',store_id:'',date:''})
 function orderUrl(){
@@ -137,7 +134,28 @@ onMounted(()=>{if(token.value)refresh()})
 </script>
 <template><div v-if="message" class="toast">{{ message }}</div><div v-if="!token" class="login"><section><div class="brand-mark">商</div><h1>商圈管理后台</h1><p>欢迎回来，请登录您的账号</p><input v-model="login.username" placeholder="管理员账号"><input v-model="login.password" type="password" placeholder="密码" @keyup.enter="signIn"><button class="primary" @click="signIn">登录后台</button></section></div><div v-else class="layout"><aside :class="{open:menu}"><div class="brand"><span>商</span><div><b>本地商圈</b><small>运营管理平台</small></div><button class="menu-close" @click="menu=false">×</button></div><nav><button :class="{active:tab==='overview'}" @click="go('overview')">◫　运营概览</button><button :class="{active:tab==='products'}" @click="go('products')">▣　商品管理</button><button :class="{active:tab==='city'}" @click="go('city')">⌂　同城管理</button><button :class="{active:tab==='users'}" @click="go('users')">♧　用户管理</button><button :class="{active:tab==='orders'}" @click="go('orders')">▤　订单管理</button><button :class="{active:tab==='withdrawals'}" @click="go('withdrawals')">¥　提现管理</button><button :class="{active:tab==='support'}" @click="go('support')">✉　留言管理</button><button :class="{active:tab==='help'}" @click="go('help')">▥　帮助文档</button></nav><button class="logout" @click="signOut">退出登录</button></aside><div v-if="menu" class="shade" @click="menu=false"></div><div class="content"><header><button class="menu" @click="menu=true">☰</button><div><b>商圈运营中心</b><small>让每一次经营更简单</small></div><button v-if="tab!=='help'" class="refresh" @click="refresh">↻ 刷新数据</button></header><main><HelpCenter v-if="tab==='help'" /><section v-else class="intro"><div><small>LOCAL COMMERCE</small><h1>{{ {overview:'运营概览',city:'同城管理',products:'商品管理',users:'用户管理',orders:'订单管理',withdrawals:'提现管理',support:'留言管理'}[tab] }}</h1><p>本地商圈 · 运营管理平台</p></div><button v-if="tab==='products'" class="primary" :disabled="productBusy" @click="edit=blank()">＋ 添加商品</button><button v-if="tab==='users'" class="primary" @click="newUser={phone:'',username:'',password:'',parent_phone:'',balance:'0'}">＋ 添加用户</button></section>
 <CityAdmin v-if="tab==='city'" ref="cityAdmin" :api="api" :notice="notice" :token="token" :normal="products" />
-<template v-if="tab==='support'"><section class="panel"><h2>留言管理</h2><div v-for="u in supportUsers" :key="u.id" class="row"><button class="outline" @click="selectSupport(u)">{{ u.username }} · {{ u.phone }} <span v-if="u.pending">（待回复 {{ u.pending }}）</span></button></div><p v-if="!supportUsers.length">暂无留言</p></section><section v-if="supportUser" class="panel"><h2>{{ supportUser.username }} 的留言</h2><button class="outline" :disabled="supportBusy||!supportMessages.length" @click="clearSupport">清理该用户留言</button><div v-for="item in supportMessages" :key="item.id" class="row"><div><b>{{ item.sender==='user' ? '用户' : '客服' }}</b><small>{{ item.created_at }}</small><p style="white-space:pre-wrap;overflow-wrap:anywhere">{{ item.content }}</p></div></div><textarea v-model="supportReply" maxlength="1000" placeholder="输入回复"></textarea><button class="primary" :disabled="supportBusy" @click="replySupport">发送回复</button></section></template>
+<template v-if="tab==='support'">
+  <section class="panel support-list">
+    <h2>待回复 <small>{{ inbox.users.length }} 人</small></h2>
+    <p v-if="!inbox.users.length">暂无待回复留言</p>
+    <div v-for="u in inbox.users" :key="u.id" class="row">
+      <button class="outline" @click="inbox.select(u)">
+        {{ u.username }} · {{ u.phone }} <strong>待回复 {{ u.pending }} 条</strong>
+      </button>
+    </div>
+  </section>
+  <section v-if="inbox.user" class="panel">
+    <h2>{{ inbox.user.username }} 的留言</h2>
+    <button class="outline" :disabled="inbox.busy || !inbox.messages.length" @click="inbox.clear()">清理该用户留言</button>
+    <div v-for="item in inbox.messages" :key="item.id" class="row">
+      <div><b>{{ item.sender==='user' ? '用户' : '客服' }}</b><small>{{ item.created_at }}</small>
+        <p style="white-space:pre-wrap;overflow-wrap:anywhere">{{ item.content }}</p>
+      </div>
+    </div>
+    <textarea v-model="inbox.draft" maxlength="1000" placeholder="输入回复"></textarea>
+    <button class="primary" :disabled="inbox.busy" @click="inbox.reply()">发送回复</button>
+  </section>
+</template>
 <template v-if="tab==='overview'"><div class="metrics"><article><span>成交订单</span><strong>{{ overview.order_count || 0 }}</strong><small>累计订单</small></article><article><span>产品券消耗</span><strong>{{ overview.total_cost || '0.00' }}</strong><small>累计消耗</small></article><article><span>商圈收益</span><strong>{{ overview.total_reward || '0.00' }}</strong><small>累计发放</small></article><article><span>商圈用户</span><strong>{{ overview.user_count || 0 }}</strong><small>用户总数</small></article></div><section class="panel"><h2>近 30 天成交趋势</h2><div v-for="row in overview.trend" :key="row.day" class="row"><b>{{ row.day }}</b><span>{{ row.order_count }} 笔 · {{ row.total_cost }} 券</span></div><p v-if="!overview.trend?.length" class="empty">暂无成交记录</p></section><section class="panel"><h2>商品成交排行</h2><div v-for="p in overview.products" :key="p.product_id" class="row"><b>{{ p.product_name }}</b><span>{{ p.order_count }} 笔 · {{ p.total_cost }} 券</span></div><p v-if="!overview.products?.length" class="empty">暂无成交记录</p></section></template>
 <template v-if="tab==='users'"><section class="panel">
 <h2 ref="userHeading">用户列表 <small>共 {{ userTotal }} 人 · 每页 100 人</small></h2>

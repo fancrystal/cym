@@ -2,6 +2,7 @@ import { productActive, updateNormalProduct } from './commerce/products.js'
 import { checkProduct } from './commerce/product-check.js'
 import { cityRoutes, pickupSnapshot, cityAmount, insertOrder } from './commerce/city.js'
 import { listAdminUsers } from './admin-users.js'
+import { supportUsersSql } from './support-users.js'
 import express from 'express'
 import bcrypt from 'bcryptjs'
 import crypto from 'node:crypto'
@@ -52,7 +53,10 @@ export function routes(db, secret, uploadDir) {
   r.get('/support/messages', user, wrap(async (req,res) => { const [data]=await db.query('SELECT id,sender,content,created_at FROM support_messages WHERE user_id=? ORDER BY id DESC LIMIT 500',[req.identity.id]); res.json({data:data.reverse()}) }))
   r.put('/support/read', user, wrap(async (req,res) => { const id=Number(req.body.last_id); if(!Number.isSafeInteger(id)||id<1) throw fail('消息编号无效'); await db.query("UPDATE support_messages SET is_read=1 WHERE user_id=? AND sender='admin' AND id<=?",[req.identity.id,id]); res.json({ok:true}) }))
   r.post('/support/messages', user, wrap(async (req,res) => { await db.query("INSERT INTO support_messages (user_id,sender,content) VALUES (?,'user',?)",[req.identity.id,supportContent(req.body.content)]); res.json({ok:true}) }))
-  r.get('/admin/support', admin, wrap(async (_req,res) => { const [data]=await db.query("SELECT u.id,u.username,u.phone,MAX(m.id) last_id, SUM(m.sender='user' AND m.id > COALESCE((SELECT MAX(r.id) FROM support_messages r WHERE r.user_id=u.id AND r.sender='admin'),0)) pending FROM users u JOIN support_messages m ON m.user_id=u.id GROUP BY u.id,u.username,u.phone ORDER BY last_id DESC LIMIT 500"); res.json({data}) }))
+  r.get('/admin/support', admin, wrap(async (_req,res) => {
+    const [data] = await db.query(supportUsersSql)
+    res.json({data})
+  }))
   r.get('/admin/support/:id', admin, wrap(async (req,res) => { const [data]=await db.query('SELECT id,sender,content,created_at FROM support_messages WHERE user_id=? ORDER BY id DESC LIMIT 500',[req.params.id]); res.json({data:data.reverse()}) }))
   r.delete('/admin/support/:id', admin, wrap(async (req,res) => {
     const id=Number(req.params.id), last=Number(req.body?.last_id)
